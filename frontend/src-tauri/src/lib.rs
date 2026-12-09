@@ -706,6 +706,9 @@ pub fn run() {
             .expect("Failed to initialize database");
 
             // Initialize bundled templates directory for dynamic template discovery
+            if let Ok(app_data_dir) = _app.path().app_data_dir() {
+                summary::templates::set_managed_templates_dir(app_data_dir.join("templates"));
+            }
             log::info!("Initializing bundled templates directory...");
             if let Ok(resource_path) = _app.handle().path().resource_dir() {
                 let templates_dir = resource_path.join("templates");
@@ -874,6 +877,10 @@ pub fn run() {
             summary::template_commands::api_list_templates,
             summary::template_commands::api_get_template_details,
             summary::template_commands::api_validate_template,
+            summary::template_commands::api_get_template_definition,
+            summary::template_commands::api_save_template_definition,
+            summary::template_commands::api_import_template_definition,
+            summary::template_commands::api_export_template_definition,
             // Built-in AI commands
             summary::summary_engine::commands::builtin_ai_list_models,
             summary::summary_engine::commands::builtin_ai_get_model_info,
