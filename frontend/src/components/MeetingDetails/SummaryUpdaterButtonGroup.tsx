@@ -2,7 +2,7 @@
 
 import { Button } from '@/components/ui/button';
 import { ButtonGroup } from '@/components/ui/button-group';
-import { Copy, Save, Loader2 } from 'lucide-react';
+import { Copy, Download, Loader2, Mail, Save } from 'lucide-react';
 import Analytics from '@/lib/analytics';
 
 interface SummaryUpdaterButtonGroupProps {
@@ -10,6 +10,8 @@ interface SummaryUpdaterButtonGroupProps {
   isDirty: boolean;
   onSave: () => Promise<void>;
   onCopy: () => Promise<void>;
+  onExport: () => void;
+  onDraftEmail: () => void;
 }
 
 export function SummaryUpdaterButtonGroup({
@@ -17,6 +19,8 @@ export function SummaryUpdaterButtonGroup({
   isDirty,
   onSave,
   onCopy,
+  onExport,
+  onDraftEmail,
 }: SummaryUpdaterButtonGroupProps) {
   return (
     <ButtonGroup>
@@ -60,6 +64,14 @@ export function SummaryUpdaterButtonGroup({
         <span className="hidden @[40rem]:inline">Copy</span>
       </Button>
 
+      <Button variant="outline" size="sm" title="Export report" aria-label="Export report" onClick={onExport}>
+        <Download />
+        <span className="hidden @[40rem]:inline">Export</span>
+      </Button>
+      <Button variant="outline" size="sm" title="Draft follow-up email" aria-label="Draft follow-up email" onClick={onDraftEmail}>
+        <Mail />
+        <span className="hidden @[40rem]:inline">Email</span>
+      </Button>
     </ButtonGroup>
   );
 }
