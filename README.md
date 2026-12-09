@@ -7,6 +7,7 @@ Meet records meetings, transcribes them locally, and generates summaries with a 
 ## Features
 
 - **Local transcription:** Whisper and Parakeet process recordings on your device. Summary text is sent to a remote provider only when you select one.
+- **Local transcript search:** Search saved meeting transcripts in the sidebar and open a matching excerpt at its recorded timestamp. Search does not send transcript text to an AI provider.
 - **Real-time Transcription:** Get a live transcript of your meeting as it happens.
 - **AI-Powered Summaries:** Generate summaries of your meetings using powerful language models.
 - **Multi-Platform:** Native apps for Windows and macOS (Apple Silicon). On Linux, build from source.

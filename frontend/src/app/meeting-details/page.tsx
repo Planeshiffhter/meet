@@ -23,6 +23,7 @@ interface MeetingDetailsResponse {
 function MeetingDetailsContent() {
   const searchParams = useSearchParams();
   const meetingId = searchParams.get('id');
+  const sourceSegmentId = searchParams.get('segment');
   const source = searchParams.get('source'); // Check if navigated from recording
   const { setCurrentMeeting, refetchMeetings } = useSidebar();
   const { isAutoSummary } = useConfig(); // Get auto-summary toggle state
@@ -272,6 +273,7 @@ function MeetingDetailsContent() {
 
   return <PageContent
     key={meetingId}
+    sourceSegmentId={sourceSegmentId}
     initialSummary={summaryResponse}
     meeting={meetingDetails}
     summaryData={meetingSummary}
