@@ -1,5 +1,7 @@
 "use client";
 
+import { SummaryWebhookDialog } from './SummaryWebhookDialog';
+import { fallbackWebhookMarkdown } from '@/lib/summary-webhook';
 import { MeetingSummary, Summary, Transcript } from '@/types';
 import { BlockNoteSummaryView, BlockNoteSummaryViewRef } from '@/components/AISummary/BlockNoteSummaryView';
 import { EmptyStateSummary } from '@/components/EmptyStateSummary';
@@ -275,6 +277,15 @@ export function SummaryPanel({
                 onCopy={onCopySummary}
               />
             </div>
+          )}
+          {hasSummary && !isSummaryLoading && (
+            <SummaryWebhookDialog
+              meetingTitle={meetingTitle}
+              readMarkdown={async () => {
+                const markdown = await summaryRef.current?.getMarkdown();
+                return markdown?.trim() ? markdown : fallbackWebhookMarkdown(aiSummary);
+              }}
+            />
           )}
         </div>
       </div>

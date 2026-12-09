@@ -91,6 +91,13 @@ Meet is a single, self-contained application built with [Tauri](https://tauri.ap
 
 For more details, see the [Architecture documentation](docs/architecture.md).
 
+### Send a summary to a workflow
+
+In a saved meeting’s Summary tab, choose **Webhook**, enter the workflow’s HTTPS URL,
+review or edit the title and Markdown, and select **Send summary**. Meet sends one JSON
+POST with `meetingTitle` and `summaryMarkdown`. It does not attach the recording or
+transcript, store the URL, follow redirects, or retry automatically.
+
 ## For Developers
 
 If you want to contribute to Meet or build it from source, you'll need to have Rust and Node.js installed. For detailed build instructions, please see the [Building from Source guide](docs/BUILDING.md).
