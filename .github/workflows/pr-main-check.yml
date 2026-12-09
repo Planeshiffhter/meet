@@ -133,6 +133,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg build-essential cmake ninja-build pkg-config clang libclang-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libasound2-dev libpulse-dev libopenblas-dev libx11-dev libxtst-dev libxrandr-dev libssl-dev
+      - name: Install pinned ONNX Runtime for ort-sys
+        shell: bash
+        run: |
+          # ort-sys 2.0.0-rc.10 targets ONNX Runtime 1.22.0.
+          archive=onnxruntime-linux-x64-1.22.0.tgz
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/$archive" \
+            --output "$RUNNER_TEMP/$archive"
+          printf '%s  %s\n' '8344d55f93d5bc5021ce342db50f62079daf39aaafb5d311a451846228be49b3' \
+            "$RUNNER_TEMP/$archive" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          ort_lib="$RUNNER_TEMP/${archive%.tgz}/lib"
+          printf 'ORT_LIB_LOCATION=%s\nLD_LIBRARY_PATH=%s\n' "$ort_lib" \
+            "$ort_lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: '. -> target'
