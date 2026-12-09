@@ -43,6 +43,8 @@ Import existing audio files to generate transcripts, or enhance to re-transcribe
 
 Generate meeting summaries with your choice of AI provider. **Ollama** (local) is recommended, with support for Claude, Groq, OpenRouter, and OpenAI.
 
+Use **Template → Manage templates** in a meeting's summary toolbar to customize the sections and instructions for generation. You can share templates as JSON and import them on another device. [Summary template guide](frontend/src-tauri/templates/README.md)
+
 <p align="center">
     <img src="docs/summary.png" width="650" style="border-radius: 10px;" alt="Summary generation" />
 </p>

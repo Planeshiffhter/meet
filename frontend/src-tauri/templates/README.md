@@ -45,13 +45,11 @@ Each template JSON file follows this schema:
 
 ## Custom Templates
 
-Users can add custom templates to the application data directory:
+In Meeting Details, open the summary **Template** menu and select **Manage templates**. Create a template, open an existing template, or import a JSON file. You can reorder sections, edit their instructions, and export the current form as JSON.
 
-- **macOS**: `~/Library/Application Support/Meetily/templates/`
-- **Windows**: `%APPDATA%\Meetily\templates\`
-- **Linux**: `~/.config/Meetily/templates/`
+**Save and use template** stores a local copy and selects it for the current meeting. Opening a built-in or legacy template lets you save a custom copy. Imported definitions are ready to review before saving.
 
-Custom templates override built-in templates with the same filename.
+Studio templates are stored in the `templates` subdirectory of Meet's app data directory. The previous `Meetily/templates` folder in the platform data directory is still read, and legacy templates there can still override bundled templates with matching filenames.
 
 ## Template Fields
 
@@ -82,5 +80,5 @@ let available = templates::list_templates();
 
 // Validate custom template JSON
 let custom_json = std::fs::read_to_string("custom.json")?;
-let validated = templates::validate_template(&custom_json)?;
+let validated = templates::validate_and_parse_template(&custom_json)?;
 ```

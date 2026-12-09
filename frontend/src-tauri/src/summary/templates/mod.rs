@@ -7,7 +7,7 @@
 //! # Architecture
 //!
 //! - **Built-in templates**: JSON files in `frontend/src-tauri/templates/` embedded at compile time
-//! - **Custom templates**: JSON files in platform-specific app data directory
+//! - **Custom templates**: JSON files in the app's data directory
 //! - **Fallback strategy**: Custom templates override built-in templates with the same ID
 //!
 //! # Usage
@@ -30,10 +30,9 @@
 //!
 //! # Custom Templates
 //!
-//! Users can add custom templates to:
-//! - macOS: `~/Library/Application Support/Meetily/templates/`
-//! - Windows: `%APPDATA%\Meetily\templates\`
-//! - Linux: `~/.config/Meetily/templates/`
+//! The Studio writes to the `templates` directory below Meet's app data path.
+//! Legacy templates below `Meetily/templates` in the platform data directory
+//! are also discovered.
 //!
 //! Custom templates must follow the JSON schema defined in `types::Template`.
 
@@ -45,6 +44,10 @@ mod types;
 pub use loader::{
     get_template, list_template_ids, list_templates, set_bundled_templates_dir,
     validate_and_parse_template,
+};
+pub(crate) use loader::{
+    is_managed_template, save_managed_template, set_managed_templates_dir, template_json,
+    MAX_TEMPLATE_BYTES,
 };
 pub use types::{Template, TemplateSection};
 
