@@ -3,19 +3,29 @@
 // ============================================================================
 // Download and bundle FFmpeg binaries at build-time to eliminate runtime download delays
 
+const DEFAULT_BASE_URL: &str =
+    "https://github.com/Planeshiffhter/meet/releases/download/ffmpeg-8.0.1";
+const BASE_URL_VARIABLES: [&str; 2] = ["MEET_FFMPEG_BASE_URL", "FFMPEG_BINARIES_BASE_URL"];
+
 /// Download and bundle FFmpeg binary for current target platform
 /// Checks cache first, downloads only if missing or corrupted
 pub fn ensure_ffmpeg_binary() {
+    for variable in BASE_URL_VARIABLES {
+        println!("cargo:rerun-if-env-changed={variable}");
+    }
+    println!("cargo:rerun-if-env-changed=PATH");
+
     let target = std::env::var("TARGET")
         .or_else(|_| std::env::var("HOST"))
         .expect("Neither TARGET nor HOST environment variable set");
+    let native_target = std::env::var("HOST").as_deref() == Ok(target.as_str());
 
     println!("cargo:warning=🎬 Checking FFmpeg binary for target: {}", target);
 
     let binary_name = if target.contains("windows") {
-        format!("ffmpeg-{}.exe", target)
+        format!("meet-ffmpeg-{}.exe", target)
     } else {
-        format!("ffmpeg-{}", target)
+        format!("meet-ffmpeg-{}", target)
     };
 
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR")
@@ -24,9 +34,9 @@ pub fn ensure_ffmpeg_binary() {
     let binary_path = binaries_dir.join(&binary_name);
 
     // Cache check: Skip download if binary exists and works
-    if binary_path.exists() {
+    if binary_path.is_file() {
         println!("cargo:warning=🔍 Found cached FFmpeg binary: {}", binary_name);
-        if verify_ffmpeg_binary(&binary_path) {
+        if !native_target || verify_ffmpeg_binary(&binary_path) {
             println!("cargo:warning=✅ FFmpeg binary already cached and verified: {}", binary_name);
             return;
         } else {
@@ -35,32 +45,48 @@ pub fn ensure_ffmpeg_binary() {
         }
     }
 
-    println!("cargo:warning=📥 FFmpeg binary not found, downloading for {}", target);
-
     // Create binaries directory if it doesn't exist
     if !binaries_dir.exists() {
         std::fs::create_dir_all(&binaries_dir)
             .expect("Failed to create binaries directory");
     }
 
-    // Download and extract
-    match download_and_extract_ffmpeg(&target, &binary_path) {
+    let base_url_override = BASE_URL_VARIABLES.iter().find_map(|variable| {
+        let value = std::env::var(variable).ok()?;
+        let url = value.trim().trim_end_matches('/');
+        (!url.is_empty()).then(|| url.to_owned())
+    });
+
+    if base_url_override.is_none() && native_target {
+        if let Ok(installed) = which::which("ffmpeg") {
+            if verify_ffmpeg_binary(&installed) {
+                std::fs::copy(&installed, &binary_path)
+                    .expect("Failed to stage preinstalled FFmpeg in binaries/");
+                println!("cargo:warning=Using preinstalled FFmpeg: {}", installed.display());
+                return;
+            }
+        }
+    }
+
+    let base_url = base_url_override.as_deref().unwrap_or(DEFAULT_BASE_URL);
+    match download_and_extract_ffmpeg(base_url, &target, &binary_path) {
         Ok(()) => {
             println!("cargo:warning=✅ FFmpeg binary downloaded successfully: {}", binary_name);
 
             // Verify downloaded binary works
-            if !verify_ffmpeg_binary(&binary_path) {
+            if native_target && !verify_ffmpeg_binary(&binary_path) {
                 panic!("⚠️  Downloaded FFmpeg binary verification failed!");
             }
         }
         Err(e) => {
-            panic!("⚠️  Failed to download FFmpeg: {}", e);
+            panic!("Failed to download FFmpeg: {e}. Install ffmpeg on PATH for native builds or set MEET_FFMPEG_BASE_URL to a release asset mirror.");
         }
     }
 }
 
 /// Download FFmpeg from platform-specific URL and extract to target location
 fn download_and_extract_ffmpeg(
+    base_url: &str,
     target: &str,
     output_path: &std::path::PathBuf,
 ) -> Result<(), String> {
@@ -69,7 +95,7 @@ fn download_and_extract_ffmpeg(
     println!("cargo:warning=🌐 Fetching FFmpeg download URL for {}", target);
 
     // Get platform-specific download URL
-    let url = get_ffmpeg_url_for_target(target)?;
+    let url = get_ffmpeg_url_for_target(base_url, target)?;
 
     println!("cargo:warning=⬇️  Downloading from: {}", url);
 
@@ -122,32 +148,32 @@ fn download_and_extract_ffmpeg(
 }
 
 /// Get FFmpeg download URL for specific target triple
-fn get_ffmpeg_url_for_target(target: &str) -> Result<String, String> {
+fn get_ffmpeg_url_for_target(base_url: &str, target: &str) -> Result<String, String> {
     // Platform-specific URLs
-    let url = if target.contains("windows") {
+    let archive = if target.contains("windows") {
         // Windows
-        "https://github.com/Zackriya-Solutions/ffmpeg-binaries/releases/download/0.0.1/ffmpeg-8.0.1-essentials_build.zip"
+        "ffmpeg-8.0.1-essentials_build.zip"
     } else if target.contains("apple") {
         if target.contains("aarch64") {
             // Apple Silicon (M1/M2/M3)
-            "https://github.com/Zackriya-Solutions/ffmpeg-binaries/releases/download/0.0.1/ffmpeg80arm.zip"
+            "ffmpeg80arm.zip"
         } else {
             // Intel Mac
-            "https://github.com/Zackriya-Solutions/ffmpeg-binaries/releases/download/0.0.1/ffmpeg-8.0.1.zip"
+            "ffmpeg-8.0.1.zip"
         }
     } else if target.contains("linux") {
         if target.contains("aarch64") || target.contains("arm") {
             // Linux ARM64
-            "https://github.com/Zackriya-Solutions/ffmpeg-binaries/releases/download/0.0.1/ffmpeg-release-arm64-static.tar.xz"
+            "ffmpeg-release-arm64-static.tar.xz"
         } else {
             // Linux x86_64
-            "https://github.com/Zackriya-Solutions/ffmpeg-binaries/releases/download/0.0.1/ffmpeg-release-amd64-static.tar.xz"
+            "ffmpeg-release-amd64-static.tar.xz"
         }
     } else {
         return Err(format!("Unsupported target platform: {}", target));
     };
 
-    Ok(url.to_string())
+    Ok(format!("{base_url}/{archive}"))
 }
 
 /// Extract FFmpeg binary from downloaded archive (handles ZIP and TAR.XZ)
@@ -207,8 +233,6 @@ fn extract_zip(
     archive_path: &std::path::Path,
     extract_dir: &std::path::Path,
 ) -> Result<(), String> {
-    use std::io::Read;
-
     let file = std::fs::File::open(archive_path)
         .map_err(|e| format!("Failed to open ZIP: {}", e))?;
 

@@ -28,7 +28,7 @@ env:
 
 jobs:
   build-devtest:
-    if: github.repository == 'Zackriya-Solutions/meetily'
+    if: github.repository == 'Planeshiffhter/meet'
     timeout-minutes: 120
     name: Build ${{ matrix.platform-name }}
     runs-on: ${{ matrix.platform }}

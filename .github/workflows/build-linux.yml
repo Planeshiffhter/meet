@@ -61,7 +61,7 @@ env:
 
 jobs:
   release-clone:
-    if: github.repository == 'Zackriya-Solutions/meetily' && (inputs.release-clone)
+    if: github.repository == 'Planeshiffhter/meet' && (inputs.release-clone)
     permissions:
       contents: write
     uses: ./.github/workflows/build.yml
@@ -76,7 +76,7 @@ jobs:
     secrets: inherit
 
   build-linux:
-    if: github.repository == 'Zackriya-Solutions/meetily' && (!inputs.release-clone)
+    if: github.repository == 'Planeshiffhter/meet' && (!inputs.release-clone)
     timeout-minutes: 120
     name: Build Linux (x64)
     runs-on: ${{ github.event.inputs.ubuntu-version || 'ubuntu-22.04' }}

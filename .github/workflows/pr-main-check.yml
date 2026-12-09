@@ -1,7 +1,6 @@
 name: "Core CI"
 
-# This workflow runs basic validation checks without building
-# Use this to verify version and configuration before a release
+# Read-only checks for pushes and pull requests.
 
 on:
   push:
@@ -103,7 +102,13 @@ jobs:
       - name: Check TypeScript
         run: pnpm exec tsc --noEmit
       - name: Run frontend tests
-        run: bun test tests
+        shell: bash
+        run: |
+          # Bun's module mocks persist across files in the same process.
+          git ls-files -z -- 'tests/*.test.ts' 'tests/*.test.tsx' 'tests/*.test.js' |
+          while IFS= read -r -d '' file; do
+            bun test "./$file"
+          done
       - name: Run standalone onboarding model assertions
         run: node tests/lib/onboarding-summary-model.test.mjs
       - name: Build production frontend
@@ -127,7 +132,7 @@ jobs:
       - name: Install native Linux build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build pkg-config clang libclang-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libasound2-dev libpulse-dev libopenblas-dev libx11-dev libxtst-dev libxrandr-dev libssl-dev
+          sudo apt-get install -y ffmpeg build-essential cmake ninja-build pkg-config clang libclang-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libasound2-dev libpulse-dev libopenblas-dev libx11-dev libxtst-dev libxrandr-dev libssl-dev
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: '. -> target'

@@ -15,6 +15,12 @@ const EXECUTABLE_NAME: &str = "ffmpeg";
 #[cfg(windows)]
 const EXECUTABLE_NAME: &str = "ffmpeg.exe";
 
+#[cfg(not(windows))]
+const BUNDLED_EXECUTABLE_NAME: &str = "meet-ffmpeg";
+
+#[cfg(windows)]
+const BUNDLED_EXECUTABLE_NAME: &str = "meet-ffmpeg.exe";
+
 static FFMPEG_PATH: Lazy<Option<PathBuf>> = Lazy::new(find_ffmpeg_path_internal);
 
 pub fn find_ffmpeg_path() -> Option<PathBuf> {
@@ -29,10 +35,12 @@ fn find_ffmpeg_path_internal() -> Option<PathBuf> {
     // ============================================================
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_folder) = exe_path.parent() {
-            let bundled = exe_folder.join(EXECUTABLE_NAME);
-            if bundled.exists() && bundled.is_file() {
-                debug!("Found bundled ffmpeg: {:?}", bundled);
-                return Some(bundled);
+            for name in [BUNDLED_EXECUTABLE_NAME, EXECUTABLE_NAME] {
+                let bundled = exe_folder.join(name);
+                if bundled.is_file() {
+                    debug!("Found bundled ffmpeg: {:?}", bundled);
+                    return Some(bundled);
+                }
             }
         }
     }
@@ -88,13 +96,12 @@ fn find_ffmpeg_path_internal() -> Option<PathBuf> {
             {
                 let resources_folder = exe_folder.join("../Resources");
                 debug!("Resources folder: {:?}", resources_folder);
-                let ffmpeg_in_resources = resources_folder.join(EXECUTABLE_NAME);
-                if ffmpeg_in_resources.exists() {
-                    debug!(
-                        "Found ffmpeg in Resources folder: {:?}",
-                        ffmpeg_in_resources
-                    );
-                    return Some(ffmpeg_in_resources);
+                for name in [BUNDLED_EXECUTABLE_NAME, EXECUTABLE_NAME] {
+                    let ffmpeg_in_resources = resources_folder.join(name);
+                    if ffmpeg_in_resources.is_file() {
+                        debug!("Found ffmpeg in Resources folder: {:?}", ffmpeg_in_resources);
+                        return Some(ffmpeg_in_resources);
+                    }
                 }
                 debug!("ffmpeg not found in Resources folder");
             }
@@ -103,10 +110,12 @@ fn find_ffmpeg_path_internal() -> Option<PathBuf> {
             {
                 let lib_folder = exe_folder.join("lib");
                 debug!("Lib folder: {:?}", lib_folder);
-                let ffmpeg_in_lib = lib_folder.join(EXECUTABLE_NAME);
-                if ffmpeg_in_lib.exists() {
-                    debug!("Found ffmpeg in lib folder: {:?}", ffmpeg_in_lib);
-                    return Some(ffmpeg_in_lib);
+                for name in [BUNDLED_EXECUTABLE_NAME, EXECUTABLE_NAME] {
+                    let ffmpeg_in_lib = lib_folder.join(name);
+                    if ffmpeg_in_lib.is_file() {
+                        debug!("Found ffmpeg in lib folder: {:?}", ffmpeg_in_lib);
+                        return Some(ffmpeg_in_lib);
+                    }
                 }
                 debug!("ffmpeg not found in lib folder");
             }

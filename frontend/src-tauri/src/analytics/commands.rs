@@ -8,17 +8,10 @@ static ANALYTICS_CLIENT: std::sync::Mutex<Option<Arc<AnalyticsClient>>> = std::s
 
 #[command]
 pub async fn init_analytics() -> Result<(), String> {
-    let config = AnalyticsConfig {
-        api_key: "phc_ohznXPkRSJYWmrfez9mYxtXv5U5Nekq3iiUts87dJfcr".to_string(),
-        host: Some("https://us.i.posthog.com".to_string()),
-        enabled: true,
-    };
-    
-    let client = Arc::new(AnalyticsClient::new(config).await);
-    
+    let client = AnalyticsClient::new(AnalyticsConfig::from_environment()).await;
     let mut guard = ANALYTICS_CLIENT.lock().unwrap();
-    *guard = Some(client);
-    
+    *guard = client.is_enabled().then(|| Arc::new(client));
+
     Ok(())
 }
 
@@ -39,7 +32,7 @@ pub async fn track_event(event_name: String, properties: Option<HashMap<String, 
     if let Some(client) = client {
         client.track_event(&event_name, properties).await
     } else {
-        Err("Analytics client not initialized".to_string())
+        Ok(())
     }
 }
 
@@ -53,7 +46,7 @@ pub async fn identify_user(user_id: String, properties: Option<HashMap<String, S
     if let Some(client) = client {
         client.identify(user_id, properties).await
     } else {
-        Err("Analytics client not initialized".to_string())
+        Ok(())
     }
 }
 
@@ -67,7 +60,7 @@ pub async fn track_meeting_started(meeting_id: String) -> Result<(), String> {
     if let Some(client) = client {
         client.track_meeting_started(&meeting_id).await
     } else {
-        Err("Analytics client not initialized".to_string())
+        Ok(())
     }
 }
 
@@ -81,7 +74,7 @@ pub async fn track_recording_started(meeting_id: String) -> Result<(), String> {
     if let Some(client) = client {
         client.track_recording_started(&meeting_id).await
     } else {
-        Err("Analytics client not initialized".to_string())
+        Ok(())
     }
 }
 
@@ -95,7 +88,7 @@ pub async fn track_recording_stopped(meeting_id: String, duration_seconds: Optio
     if let Some(client) = client {
         client.track_recording_stopped(&meeting_id, duration_seconds).await
     } else {
-        Err("Analytics client not initialized".to_string())
+        Ok(())
     }
 }
 
@@ -109,7 +102,7 @@ pub async fn track_meeting_deleted(meeting_id: String) -> Result<(), String> {
     if let Some(client) = client {
         client.track_meeting_deleted(&meeting_id).await
     } else {
-        Err("Analytics client not initialized".to_string())
+        Ok(())
     }
 }
 
@@ -123,7 +116,7 @@ pub async fn track_settings_changed(setting_type: String, new_value: String) -> 
     if let Some(client) = client {
         client.track_settings_changed(&setting_type, &new_value).await
     } else {
-        Err("Analytics client not initialized".to_string())
+        Ok(())
     }
 }
 
@@ -137,7 +130,7 @@ pub async fn track_feature_used(feature_name: String) -> Result<(), String> {
     if let Some(client) = client {
         client.track_feature_used(&feature_name).await
     } else {
-        Err("Analytics client not initialized".to_string())
+        Ok(())
     }
 }
 
@@ -158,7 +151,7 @@ pub async fn start_analytics_session(user_id: String) -> Result<String, String> 
     if let Some(client) = client {
         client.start_session(user_id).await
     } else {
-        Err("Analytics client not initialized".to_string())
+        Ok(String::new())
     }
 }
 
@@ -172,7 +165,7 @@ pub async fn end_analytics_session() -> Result<(), String> {
     if let Some(client) = client {
         client.end_session().await
     } else {
-        Err("Analytics client not initialized".to_string())
+        Ok(())
     }
 }
 
@@ -186,7 +179,7 @@ pub async fn track_daily_active_user() -> Result<(), String> {
     if let Some(client) = client {
         client.track_daily_active_user().await
     } else {
-        Err("Analytics client not initialized".to_string())
+        Ok(())
     }
 }
 
@@ -200,7 +193,7 @@ pub async fn track_user_first_launch() -> Result<(), String> {
     if let Some(client) = client {
         client.track_user_first_launch().await
     } else {
-        Err("Analytics client not initialized".to_string())
+        Ok(())
     }
 }
 
@@ -215,7 +208,7 @@ pub async fn track_summary_generation_started(model_provider: String, model_name
     if let Some(client) = client {
         client.track_summary_generation_started(&model_provider, &model_name, transcript_length).await
     } else {
-        Err("Analytics client not initialized".to_string())
+        Ok(())
     }
 }
 
@@ -229,7 +222,7 @@ pub async fn track_summary_generation_completed(model_provider: String, model_na
     if let Some(client) = client {
         client.track_summary_generation_completed(&model_provider, &model_name, success, duration_seconds, error_message.as_deref()).await
     } else {
-        Err("Analytics client not initialized".to_string())
+        Ok(())
     }
 }
 
@@ -243,7 +236,7 @@ pub async fn track_summary_regenerated(model_provider: String, model_name: Strin
     if let Some(client) = client {
         client.track_summary_regenerated(&model_provider, &model_name).await
     } else {
-        Err("Analytics client not initialized".to_string())
+        Ok(())
     }
 }
 
@@ -257,7 +250,7 @@ pub async fn track_model_changed(old_provider: String, old_model: String, new_pr
     if let Some(client) = client {
         client.track_model_changed(&old_provider, &old_model, &new_provider, &new_model).await
     } else {
-        Err("Analytics client not initialized".to_string())
+        Ok(())
     }
 }
 
@@ -271,7 +264,7 @@ pub async fn track_custom_prompt_used(prompt_length: usize) -> Result<(), String
     if let Some(client) = client {
         client.track_custom_prompt_used(prompt_length).await
     } else {
-        Err("Analytics client not initialized".to_string())
+        Ok(())
     }
 }
 
@@ -311,7 +304,7 @@ pub async fn track_meeting_ended(
             had_fatal_error,
         ).await
     } else {
-        Err("Analytics client not initialized".to_string())
+        Ok(())
     }
 }
 
@@ -326,7 +319,7 @@ pub async fn track_analytics_enabled() -> Result<(), String> {
     if let Some(client) = client {
         client.track_analytics_enabled().await
     } else {
-        Err("Analytics client not initialized".to_string())
+        Ok(())
     }
 }
 
@@ -340,7 +333,7 @@ pub async fn track_analytics_disabled() -> Result<(), String> {
     if let Some(client) = client {
         client.track_analytics_disabled().await
     } else {
-        Err("Analytics client not initialized".to_string())
+        Ok(())
     }
 }
 
@@ -354,7 +347,7 @@ pub async fn track_analytics_transparency_viewed() -> Result<(), String> {
     if let Some(client) = client {
         client.track_analytics_transparency_viewed().await
     } else {
-        Err("Analytics client not initialized".to_string())
+        Ok(())
     }
 }
 

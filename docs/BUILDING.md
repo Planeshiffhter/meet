@@ -1,4 +1,4 @@
-# Building Meetily from Source
+# Building Meet from Source
 
 This guide explains source builds on each supported platform. Start with the build notes below, then use the platform instructions that match your machine.
 
@@ -14,9 +14,15 @@ pnpm install --frozen-lockfile
 
 Frozen installation keeps the lockfile and installed dependency set aligned. When intentionally changing dependencies, update and commit `pnpm-lock.yaml`.
 
-- **Linux:** Meetily is built from source; choose acceleration for the environment where you build.
+- **Linux:** Meet is built from source; choose acceleration for the environment where you build.
 - **Windows packages:** Distribution builds use Vulkan-enabled Whisper and require an AVX2-capable x64 CPU. AVX-512 is not required.
 - **CUDA:** NVIDIA CUDA support requires a compatible source build and CUDA toolchain; the standard Windows installer does not select it automatically.
+
+### FFmpeg and signed updates
+
+For a native build, install `ffmpeg` on `PATH` so Cargo can stage it as the `meet-ffmpeg` sidecar. This name keeps the bundled executable separate from the system `ffmpeg` command. Alternatively, set `MEET_FFMPEG_BASE_URL` (or `FFMPEG_BINARIES_BASE_URL`) to a release asset mirror. The default is the [Meet FFmpeg release](https://github.com/Planeshiffhter/meet/releases/tag/ffmpeg-8.0.1). Cargo reuses a staged target-specific binary in `frontend/src-tauri/binaries/` before consulting these sources. Remove that specific generated binary when switching sources. For redistribution, use an FFmpeg build with the appropriate runtime dependencies and distribution terms.
+
+Source builds can be packaged unsigned. The manually dispatched **Release** workflow uses the fork's `MEET_UPDATER_PUBLIC_KEY` repository variable and matching Tauri signing secrets for signed updates. The update manifest is hosted in the fork's GitHub Releases.
 
 ## Development Commands and Debugging
 
@@ -66,13 +72,15 @@ Release builds normally log `app_lib` at Info level under `logs/`. To enable Deb
 
 | Platform | App data directory |
 | --- | --- |
-| Linux | `${XDG_DATA_HOME:-$HOME/.local/share}/com.meetily.ai` |
-| macOS | `~/Library/Application Support/com.meetily.ai` |
-| Windows | `%APPDATA%\com.meetily.ai` |
+| Linux | `${XDG_DATA_HOME:-$HOME/.local/share}/io.github.planeshiffhter.meet` |
+| macOS | `~/Library/Application Support/io.github.planeshiffhter.meet` |
+| Windows | `%APPDATA%\io.github.planeshiffhter.meet` |
+
+If you are moving from a prior installation that used `com.meetily.ai`, quit both apps before copying the old app data directory to the new location. Keep a backup and avoid overwriting existing Meet data. Use a consistent copy of the SQLite database and any accompanying WAL and SHM files. Meet uses the existing SQLite migrations when it opens the database.
 
 Append `logs-dev/` for development builds or `logs/` for release builds. If the persistent log path is unavailable or unwritable, logging may fall back to a stream, so log files are not guaranteed.
 
-`RUST_LOG` does not control Meetily's configured application logger; build tools or dependencies may handle it separately.
+`RUST_LOG` does not control Meet's configured application logger; build tools or dependencies may handle it separately.
 
 Inspect the terminal's Rust logs and the desktop app's developer tools when diagnosing frontend/native interaction. For audio problems, inspect the pipeline and transcription-worker summaries for dropped samples, speech-segment statistics, queue depth, and failures. Use synthetic audio and redact sensitive data before sharing diagnostics.
 
@@ -84,7 +92,7 @@ The `clean_run.sh` and Windows wrapper scripts are alternative launch paths, but
 
 ## 🐧 Building on Linux
 
-This guide helps you build Meetily on Linux with **automatic GPU acceleration**. The build system detects your hardware and configures the best performance automatically.
+This guide helps you build Meet on Linux with **automatic GPU acceleration**. The build system detects your hardware and configures the best performance automatically.
 
 ---
 

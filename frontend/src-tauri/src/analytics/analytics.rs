@@ -1,4 +1,4 @@
-use posthog_rs::{Client, Event};
+use posthog_rs::{Client, ClientOptionsBuilder, Event};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -45,8 +45,31 @@ impl Default for AnalyticsConfig {
     fn default() -> Self {
         Self {
             api_key: String::new(),
-            host: Some("https://us.i.posthog.com".to_string()),
+            host: None,
             enabled: false,
+        }
+    }
+}
+
+impl AnalyticsConfig {
+    pub fn from_environment() -> Self {
+        let api_key = std::env::var("MEET_POSTHOG_API_KEY").unwrap_or_default();
+        let host = std::env::var("MEET_POSTHOG_ENDPOINT")
+            .ok()
+            .and_then(|value| url::Url::parse(value.trim()).ok())
+            .filter(|url| {
+                url.scheme() == "https"
+                    && url.host_str().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+            })
+            .map(|url| url.to_string());
+        let enabled = !api_key.trim().is_empty() && host.is_some();
+
+        Self {
+            api_key: api_key.trim().to_string(),
+            host,
+            enabled,
         }
     }
 }
@@ -84,10 +107,18 @@ pub struct AnalyticsClient {
 
 impl AnalyticsClient {
     pub async fn new(config: AnalyticsConfig) -> Self {
-        let client = if config.enabled && !config.api_key.is_empty() {
-            Some(Arc::new(posthog_rs::client(config.api_key.as_str()).await))
-        } else {
-            None
+        let client = match &config.host {
+            Some(endpoint) if config.enabled && !config.api_key.is_empty() => {
+                let options = ClientOptionsBuilder::default()
+                    .api_key(config.api_key.clone())
+                    .api_endpoint(endpoint.clone())
+                    .build();
+                match options {
+                    Ok(options) => Some(Arc::new(posthog_rs::client(options).await)),
+                    Err(_) => None,
+                }
+            }
+            _ => None,
         };
 
         Self {

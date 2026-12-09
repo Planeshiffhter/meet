@@ -4,6 +4,16 @@ members = [
     "frontend/src-tauri",
     "llama-helper"
 ]
+exclude = [
+    "vendor/cidre",
+    "vendor/cidre/cidre",
+    "vendor/cidre/cidre-macros",
+    "vendor/cpal",
+    "vendor/cpal/asio-sys",
+    "vendor/esaxx-rs",
+    "vendor/ffmpeg-sidecar",
+    "vendor/silero-rs",
+]
 
 # Shared workspace settings
 [workspace.package]

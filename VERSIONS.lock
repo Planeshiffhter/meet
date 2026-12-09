@@ -1,0 +1,50 @@
+{
+  "sources": [
+    {
+      "path": "vendor/silero-rs",
+      "upstream": "https://github.com/emotechlab/silero-rs",
+      "pin": "26a6460",
+      "commit": "26a646003cd8532ae2dde424ccdab1b6cdf5d7b0",
+      "license": "MIT"
+    },
+    {
+      "path": "vendor/ffmpeg-sidecar",
+      "upstream": "https://github.com/nathanbabcock/ffmpeg-sidecar",
+      "pin": "main",
+      "commit": "b0f48a514235d1278d860f4a0af66aa9d6e1618d",
+      "license": "MIT"
+    },
+    {
+      "path": "vendor/cidre",
+      "upstream": "https://github.com/yury/cidre",
+      "pin": "a9587fa",
+      "commit": "a9587fa1d4ff6f0d5d082849ae7c62880fd739f7",
+      "license": "MIT"
+    },
+    {
+      "path": "vendor/cpal",
+      "upstream": "https://github.com/RustAudio/cpal",
+      "pin": "51c3b43",
+      "commit": "51c3b43c54591203fe3edc9a31ff7595650f7103",
+      "license": "Apache-2.0"
+    },
+    {
+      "path": "vendor/esaxx-rs",
+      "upstream": "https://github.com/Narsil/esaxx-rs",
+      "pin": "refs/pull/14/head",
+      "commit": "3c8ac57d245ab328f7c71953b7c116a8d1d5498f",
+      "license": "Apache-2.0",
+      "original_branch": "thewh1teagle/esaxx-rs:feat/dynamic-msvc-link"
+    },
+    {
+      "path": "backend/whisper.cpp",
+      "upstream": "https://github.com/ggml-org/whisper.cpp",
+      "pin": "Existing Meet source snapshot reporting version 1.7.4",
+      "commit": "9f0e86a7fb92652b59b02e6aac429d2e46d65b3d",
+      "commit_repository": "https://github.com/Planeshiffhter/meet",
+      "tree": "74caca99831e1717a5a4ea656fb55acb4673a196",
+      "license": "MIT",
+      "upstream_commit": null
+    }
+  ]
+}

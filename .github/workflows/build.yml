@@ -48,10 +48,11 @@ env:
   CARGO_INCREMENTAL: '0'
   CARGO_BUILD_JOBS: '2'
   NODE_OPTIONS: --max-old-space-size=4096
+  MEET_FFMPEG_BASE_URL: ${{ vars.MEET_FFMPEG_BASE_URL || (inputs.release-id != '' && 'https://github.com/Planeshiffhter/meet/releases/download/ffmpeg-8.0.1') || '' }}
 
 jobs:
   build:
-    if: github.repository == 'Zackriya-Solutions/meetily'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'Planeshiffhter/meet'
     timeout-minutes: 120
     permissions:
       contents: write
@@ -94,6 +95,23 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
+
+      - name: Configure the Meet updater for release builds
+        if: inputs.release-id != ''
+        shell: bash
+        env:
+          MEET_UPDATER_PUBLIC_KEY: ${{ vars.MEET_UPDATER_PUBLIC_KEY }}
+        run: |
+          node - <<'NODE'
+          const fs = require('node:fs')
+          const path = 'frontend/src-tauri/tauri.conf.json'
+          const key = process.env.MEET_UPDATER_PUBLIC_KEY.trim()
+          if (!key) throw new Error('Set the MEET_UPDATER_PUBLIC_KEY repository variable')
+          const config = JSON.parse(fs.readFileSync(path, 'utf8'))
+          config.bundle.createUpdaterArtifacts = true
+          config.plugins.updater.pubkey = key
+          fs.writeFileSync(path, JSON.stringify(config, null, 4) + '\n')
+          NODE
 
       - name: Get pnpm store directory
         shell: bash
@@ -621,8 +639,8 @@ jobs:
       - name: Cache FFmpeg binary
         uses: actions/cache@v4
         with:
-          path: frontend/src-tauri/binaries/ffmpeg-*
-          key: ${{ runner.os }}-ffmpeg-${{ hashFiles('frontend/src-tauri/build.rs', 'frontend/src-tauri/build/ffmpeg.rs') }}    
+          path: frontend/src-tauri/binaries/meet-ffmpeg-*
+          key: ${{ runner.os }}-ffmpeg-${{ hashFiles('frontend/src-tauri/build.rs', 'frontend/src-tauri/build/ffmpeg.rs') }}
       - name: Cache Windows ONNX Runtime
         if: contains(inputs.platform, 'windows')
         uses: actions/cache@v4
@@ -649,7 +667,7 @@ jobs:
           APPLE_CERTIFICATE: ${{ inputs.sign-binaries && secrets.APPLE_CERTIFICATE || '' }}
           APPLE_CERTIFICATE_PASSWORD: ${{ inputs.sign-binaries && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
           APPLE_SIGNING_IDENTITY: ${{ inputs.sign-binaries && env.CERT_ID || '' }}
-          # Tauri updater signing (ALWAYS enabled for .sig files)
+          # Tauri updater signing for release artifacts
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # License validation RSA public key (embedded at build time)
@@ -660,7 +678,7 @@ jobs:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         with:
           projectPath: frontend
-          includeUpdaterJson: ${{ inputs.release-id == '' }}
+          includeUpdaterJson: false
           tagName: ${{ inputs.release-id && runner.os != 'Linux' && format('v{0}', steps.get-version.outputs.version) || '' }}
           releaseName: ${{ inputs.release-id && runner.os != 'Linux' && format('v{0}', steps.get-version.outputs.version) || '' }}
           releaseId: ${{ runner.os != 'Linux' && inputs.release-id || '' }}
