@@ -27,6 +27,7 @@ export default function PageContent({
   onAutoGenerateComplete,
   onMeetingUpdated,
   onRefetchTranscripts,
+  sourceSegmentId,
   // Pagination props for efficient transcript loading
   segments,
   hasMore,
@@ -42,6 +43,7 @@ export default function PageContent({
   onAutoGenerateComplete?: () => void;
   onMeetingUpdated?: () => Promise<void>;
   onRefetchTranscripts?: () => Promise<void>;
+  sourceSegmentId?: string | null;
   // Pagination props
   segments?: any[];
   hasMore?: boolean;
@@ -147,15 +149,20 @@ export default function PageContent({
   }, []);
 
   useEffect(() => {
+    if (sourceSegmentId) setActiveTab('transcript');
+  }, [sourceSegmentId]);
+
+  useEffect(() => {
     if (
-      (meetingData.aiSummary || summaryGeneration.summaryStatus === 'completed')
+      !sourceSegmentId
+      && (meetingData.aiSummary || summaryGeneration.summaryStatus === 'completed')
       && !autoSwitchedSummaryMeetingIdsRef.current.has(meeting.id)
       && !manuallySelectedTabMeetingIdsRef.current.has(meeting.id)
     ) {
       autoSwitchedSummaryMeetingIdsRef.current.add(meeting.id);
       setActiveTab('summary');
     }
-  }, [meeting.id, meetingData.aiSummary, summaryGeneration.summaryStatus]);
+  }, [meeting.id, meetingData.aiSummary, sourceSegmentId, summaryGeneration.summaryStatus]);
 
   // Auto-generate only after the model configuration has settled.
   useEffect(() => {
@@ -216,6 +223,7 @@ export default function PageContent({
               loadedCount={loadedCount}
               onLoadMore={onLoadMore}
               meetingId={meeting.id}
+              sourceSegmentId={sourceSegmentId}
               meetingFolderPath={meeting.folder_path}
               onRefetchTranscripts={onRefetchTranscripts}
             />
