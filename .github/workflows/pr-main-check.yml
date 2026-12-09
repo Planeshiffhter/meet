@@ -164,6 +164,9 @@ jobs:
       - name: Run deterministic audio decoder unit tests
         run: cargo test --locked -p meetily --lib audio::decoder::tests -- --test-threads=1
 
+      - name: Run summary webhook unit tests
+        run: cargo test --locked -p meetily --lib summary_webhook::tests
+
   legacy-backend:
     name: Legacy Python backend smoke test
     runs-on: ubuntu-latest
