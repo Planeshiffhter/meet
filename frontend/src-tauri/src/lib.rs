@@ -43,6 +43,7 @@ pub mod config;
 pub mod console_utils;
 pub mod database;
 pub mod doodle;
+mod meeting_export;
 pub mod notifications;
 pub mod ollama;
 pub mod onboarding;
@@ -736,6 +737,8 @@ pub fn run() {
             get_transcription_status,
             read_audio_file,
             save_transcript,
+            meeting_export::save_meeting_export,
+            meeting_export::open_meeting_follow_up,
             doodle::doodle_sync,
             analytics::commands::init_analytics,
             analytics::commands::disable_analytics,

@@ -30,7 +30,7 @@ interface BlockNoteSummaryViewProps {
 
 export interface BlockNoteSummaryViewRef {
   saveSummary: () => Promise<void>;
-  getMarkdown: () => Promise<string>;
+  getMarkdown: (options?: { fallbackToSaved?: boolean }) => Promise<string>;
   isDirty: boolean;
 }
 
@@ -167,18 +167,17 @@ export const BlockNoteSummaryView = forwardRef<BlockNoteSummaryViewRef, BlockNot
   // Expose methods to parent via ref
   useImperativeHandle(ref, () => ({
     saveSummary: handleSave,
-    getMarkdown: async () => {
+    getMarkdown: async ({ fallbackToSaved = true } = {}) => {
       try {
         console.log('🔍 getMarkdown called, format:', format);
         console.log('🔍 currentBlocks length:', currentBlocks.length);
-        console.log('🔍 data:', data);
 
         // For markdown format - use the main editor
         if (format === 'markdown' && editor) {
           console.log('📝 Using markdown editor, blocks:', editor.document.length);
           const markdownResult = await blocksToMarkdownSafely(editor, editor.document, {
             source: 'BlockNoteSummaryView.getMarkdown.markdown',
-            fallbackMarkdown: data?.markdown,
+            fallbackMarkdown: fallbackToSaved ? data?.markdown : undefined,
           });
           console.log('📝 Generated markdown length:', markdownResult.markdown?.length || 0);
           return markdownResult.markdown || '';
@@ -187,20 +186,20 @@ export const BlockNoteSummaryView = forwardRef<BlockNoteSummaryViewRef, BlockNot
         // For blocknote format - use currentBlocks state
         if (format === 'blocknote') {
           console.log('📝 BlockNote format, currentBlocks:', currentBlocks.length);
-          const blocks = currentBlocks.length > 0
+          const blocks = isDirty || currentBlocks.length > 0
             ? currentBlocks
             : (data?.summary_json as unknown as Block[] | undefined) || [];
 
           if (blocks.length > 0 && editor) {
             const markdownResult = await blocksToMarkdownSafely(editor, blocks, {
               source: 'BlockNoteSummaryView.getMarkdown.blocknote',
-              fallbackMarkdown: data?.markdown,
+              fallbackMarkdown: fallbackToSaved ? data?.markdown : undefined,
             });
             console.log('📝 Generated markdown from blocks, length:', markdownResult.markdown?.length || 0);
             return markdownResult.markdown || '';
           }
           // Fallback: if we have the original data with markdown
-          if (data?.markdown) {
+          if (fallbackToSaved && data?.markdown) {
             console.log('📝 Using fallback markdown from data');
             return data.markdown;
           }

@@ -1,7 +1,6 @@
 "use client";
 
 import { Transcript, TranscriptSegmentData } from '@/types';
-import { TranscriptView } from '@/components/TranscriptView';
 import { VirtualizedTranscriptView } from '@/components/VirtualizedTranscriptView';
 import { TranscriptButtonGroup } from './TranscriptButtonGroup';
 import { useMemo } from 'react';
@@ -26,6 +25,7 @@ interface TranscriptPanelProps {
 
   // Retranscription props
   meetingId?: string;
+  meetingTitle?: string;
   meetingFolderPath?: string | null;
   onRefetchTranscripts?: () => Promise<void>;
 }
@@ -46,6 +46,7 @@ export function TranscriptPanel({
   loadedCount,
   onLoadMore,
   meetingId,
+  meetingTitle,
   meetingFolderPath,
   onRefetchTranscripts,
 }: TranscriptPanelProps) {
@@ -73,6 +74,7 @@ export function TranscriptPanel({
           onCopyTranscript={onCopyTranscript}
           onOpenMeetingFolder={onOpenMeetingFolder}
           meetingId={meetingId}
+          meetingTitle={meetingTitle}
           meetingFolderPath={meetingFolderPath}
           onRefetchTranscripts={onRefetchTranscripts}
         />
