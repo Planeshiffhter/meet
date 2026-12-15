@@ -20,6 +20,7 @@ The [archived Whisper.cpp tree](backend/whisper.cpp) declares version 1.7.4 and 
 | --- | --- |
 | Whisper.cpp / Whisper | Local inference through `whisper-rs`. GGML model weights can be fetched from the Whisper.cpp model repository on Hugging Face. |
 | Parakeet | Local ONNX Runtime inference. Meet downloads the selected NVIDIA Parakeet v2 or v3 ONNX conversion from the configured Hugging Face model source. |
+| WeSpeaker ResNet34 | Optional speaker model for local voice profiles. Meet downloads the pinned ONNX file from the [sherpa-onnx speaker model release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) on request and verifies its size and SHA-256 before inference. |
 | Built-in GGUF summaries | Local inference through the `llama-helper` sidecar. The model catalog supports Qwen and Gemma GGUF releases. Model distribution terms vary with the model. |
 | Ollama | Summary requests go to the selected Ollama server, which defaults to localhost. The configured server and model determine where processing and model downloads occur. |
 | OpenAI | Optional text summarization via `api.openai.com`. Requires a user-configured key. |

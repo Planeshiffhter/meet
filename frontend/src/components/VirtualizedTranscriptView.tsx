@@ -13,6 +13,7 @@ import { TranscriptSegmentData } from "@/types";
 export interface VirtualizedTranscriptViewProps {
     /** Transcript segments to display */
     segments: TranscriptSegmentData[];
+    speakerSuggestions?: ReadonlyMap<string, string>;
     /** Whether recording is in progress */
     isRecording?: boolean;
     /** Whether recording is paused */
@@ -69,6 +70,7 @@ const TranscriptSegment = memo(function TranscriptSegment({
     timestamp,
     text,
     confidence,
+    suggestedSpeaker,
     isStreaming,
     showConfidence,
 }: {
@@ -76,6 +78,7 @@ const TranscriptSegment = memo(function TranscriptSegment({
     timestamp: number;
     text: string;
     confidence?: number;
+    suggestedSpeaker?: string;
     isStreaming: boolean;
     showConfidence: boolean;
 }) {
@@ -97,6 +100,7 @@ const TranscriptSegment = memo(function TranscriptSegment({
                     </TooltipContent>
                 </Tooltip>
                 <div className="flex-1">
+                    {suggestedSpeaker && <p className="mb-0.5 text-xs font-medium text-gray-600">Suggested speaker · {suggestedSpeaker}</p>}
                     {isStreaming ? (
                         <div className="bg-gray-100 border border-gray-200 rounded-lg px-3 py-2">
                             <p className="text-base text-gray-800 leading-relaxed">{displayText}</p>
@@ -112,6 +116,7 @@ const TranscriptSegment = memo(function TranscriptSegment({
 
 export const VirtualizedTranscriptView: React.FC<VirtualizedTranscriptViewProps> = ({
     segments,
+    speakerSuggestions,
     isRecording = false,
     isPaused = false,
     isProcessing = false,
@@ -294,6 +299,7 @@ export const VirtualizedTranscriptView: React.FC<VirtualizedTranscriptViewProps>
                                         timestamp={segment.timestamp}
                                         text={getDisplayText(segment)}
                                         confidence={segment.confidence}
+                                        suggestedSpeaker={speakerSuggestions?.get(segment.id)}
                                         isStreaming={isStreaming}
                                         showConfidence={showConfidence}
                                     />
@@ -350,6 +356,7 @@ export const VirtualizedTranscriptView: React.FC<VirtualizedTranscriptViewProps>
                                         timestamp={segment.timestamp}
                                         text={getDisplayText(segment)}
                                         confidence={segment.confidence}
+                                        suggestedSpeaker={speakerSuggestions?.get(segment.id)}
                                         isStreaming={isStreaming}
                                         showConfidence={showConfidence}
                                     />

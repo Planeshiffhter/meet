@@ -6,6 +6,12 @@ Meet stores recordings, transcripts, and settings on your device. Whisper and Pa
 
 If you select OpenAI, Anthropic, Groq, OpenRouter, or a custom remote LLM endpoint, Meet sends the text and prompts needed for summarization to that provider. Its terms and privacy policy apply to those requests. Provider settings and credentials are managed on your device.
 
+## Optional voice profiles
+
+Voice profiles start disabled. Enrollment requires the speaker to opt in, sign the consent statement, and choose their own local audio sample. Meet runs speaker matching on this device when you request it for a saved meeting. Suggested names stay in the current transcript view for review.
+
+Meet stores profile names, signed consent records, and voice embeddings in a passphrase-encrypted SQLite vault. The enrollment clip stays in its original location. Delete an individual profile or disable voice profiles to remove the entire active vault. Backups you create can retain encrypted copies. The speaker model download retrieves only model weights.
+
 ## Optional analytics
 
 Meet ships without a telemetry endpoint or project key. Analytics sends no events unless you configure both `MEET_POSTHOG_ENDPOINT` (an HTTPS capture URL) and `MEET_POSTHOG_API_KEY` and opt in from the About screen.

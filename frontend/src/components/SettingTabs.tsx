@@ -3,6 +3,7 @@ import { ModelConfig, ModelSettingsModal } from "./ModelSettingsModal"
 import { TranscriptModelProps, TranscriptSettings } from "./TranscriptSettings"
 import { RecordingSettings, RecordingPreferences } from "./RecordingSettings"
 import { About } from "./About";
+import { VoiceprintSettings } from "./VoiceprintSettings";
 
 interface SettingTabsProps {
     modelConfig: ModelConfig;
@@ -52,6 +53,7 @@ onSave={onSave}
     setTranscriptModelConfig={setTranscriptModelConfig}
     // onSave={onSaveTranscript}
   />
+  <VoiceprintSettings />
   </TabsContent>
   <TabsContent value="recordingSettings">
     <RecordingSettings />

@@ -1,0 +1,147 @@
+'use client';
+
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { VOICEPRINTS_CHANGED, type VoiceprintStatus, type VoiceprintMatchBatch } from '@/lib/voiceprints';
+import type { TranscriptSegmentData } from '@/types';
+
+interface VoiceprintMatchDialogProps {
+  meetingId: string;
+  segments: TranscriptSegmentData[];
+  suggestionCount: number;
+  onSuggestions: (suggestions: Map<string, string>) => void;
+}
+
+export function VoiceprintMatchDialog({ meetingId, segments, suggestionCount, onSuggestions }: VoiceprintMatchDialogProps) {
+  const [open, setOpen] = useState(false);
+  const [status, setStatus] = useState<VoiceprintStatus>();
+  const [passphrase, setPassphrase] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState('');
+  const [processed, setProcessed] = useState<number>();
+  const request = useRef(0);
+  const ids = useMemo(() => segments.flatMap(segment => (
+    segment.endTime != null && segment.endTime - segment.timestamp >= 2 ? [segment.id] : []
+  )), [segments]);
+
+  useEffect(() => {
+    let active = true;
+    const subscription = listen(VOICEPRINTS_CHANGED, () => {
+      if (!active) return;
+      request.current += 1;
+      setOpen(false);
+      setProcessed(undefined);
+      setPassphrase('');
+      setConfirmed(false);
+      setResult('');
+      onSuggestions(new Map());
+    });
+    void subscription.catch(() => {});
+    return () => {
+      active = false;
+      request.current += 1;
+      void subscription.then(unlisten => unlisten()).catch(() => {});
+    };
+  }, [onSuggestions]);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    void invoke<VoiceprintStatus>('voiceprint_status')
+      .then(value => { if (active) setStatus(value); })
+      .catch(reason => { if (active) setError(String(reason)); });
+    return () => { active = false; };
+  }, [open]);
+
+  function changeOpen(next: boolean) {
+    request.current += 1;
+    setStatus(undefined);
+    setOpen(next);
+    setPassphrase('');
+    setConfirmed(false);
+    setError('');
+    setProcessed(undefined);
+  }
+
+  async function match(event: FormEvent) {
+    event.preventDefault();
+    if (!status?.modelInstalled || !confirmed || ids.length === 0 || processed !== undefined) return;
+    const current = ++request.current;
+    const password = passphrase;
+    setPassphrase('');
+    setError('');
+    setResult('');
+    setProcessed(0);
+    onSuggestions(new Map());
+    const suggestions = new Map<string, string>();
+    let analyzed = 0;
+    try {
+      for (let start = 0; start < ids.length; start += status.batchSize) {
+        const segmentIds = ids.slice(start, start + status.batchSize);
+        const batch = await invoke<VoiceprintMatchBatch>('match_voiceprints', {
+          meetingId, segmentIds, passphrase: password, confirmed,
+        });
+        if (request.current !== current) return;
+        for (const item of batch.suggestions) suggestions.set(item.segmentId, item.name);
+        analyzed += batch.analyzed;
+        setProcessed(start + segmentIds.length);
+      }
+      onSuggestions(suggestions);
+      setResult(analyzed === 0
+        ? 'No usable speech was found in the loaded excerpts.'
+        : `Suggested names for ${suggestions.size} of ${analyzed} analyzed segments.`);
+      changeOpen(false);
+    } catch (reason) {
+      if (request.current === current) setError(String(reason));
+    } finally {
+      if (request.current === current) setProcessed(undefined);
+    }
+  }
+
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      <Button size="sm" variant="outline" onClick={() => changeOpen(true)} disabled={ids.length === 0}>Match enrolled speakers</Button>
+      {result && <p role="status" className="text-xs text-gray-600">{result}</p>}
+      {suggestionCount > 0 && (
+        <Button size="sm" variant="ghost" onClick={() => { onSuggestions(new Map()); setResult(''); }}>Clear suggestions</Button>
+      )}
+      <Dialog open={open} onOpenChange={changeOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Match Enrolled Speakers</DialogTitle>
+            <DialogDescription>
+              Analyze {ids.length} loaded transcript {ids.length === 1 ? 'excerpt' : 'excerpts'} on this device. Suggested names appear in this view until you clear them or leave the meeting.
+            </DialogDescription>
+          </DialogHeader>
+          {!status && !error && <p role="status" className="text-sm text-gray-600">Checking voice profile settings…</p>}
+          {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+          {status && (!status.enabled || !status.modelInstalled) && (
+            <p className="text-sm text-gray-700">Enable Voice Profiles, download the speaker model, and enroll in Transcript settings.</p>
+          )}
+          {status?.enabled && status.modelInstalled && (
+            <form onSubmit={match} className="space-y-4">
+              <label className="block space-y-1 text-sm font-medium">
+                Vault passphrase
+                <Input type="password" required minLength={12} maxLength={256} autoComplete="current-password" value={passphrase} onChange={event => setPassphrase(event.target.value)} disabled={processed !== undefined} />
+              </label>
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" required className="mt-1" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} disabled={processed !== undefined} />
+                <span>I have permission to match voices in this recording.</span>
+              </label>
+              {processed !== undefined && <p role="status" className="text-sm text-gray-600">Checked {processed} of {ids.length} excerpts…</p>}
+              <DialogFooter>
+                <Button variant="outline" type="button" onClick={() => changeOpen(false)}>Cancel</Button>
+                <Button type="submit" disabled={processed !== undefined || !confirmed}>Suggest speaker names</Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

@@ -74,3 +74,9 @@ For audio changes, start in the relevant subsystem:
 Local speech recognition is implemented through the Whisper and Parakeet providers under [audio/transcription/](../frontend/src-tauri/src/audio/transcription/). Whisper model discovery, downloads, loading, and cached context are managed by [whisper_engine.rs](../frontend/src-tauri/src/whisper_engine/whisper_engine.rs).
 
 Model directories and acceleration behavior depend on application configuration and the compiled backend. Use the current initialization and loading code as the source of truth rather than hardcoding storage paths or assuming runtime GPU fallback. See the [build instructions](BUILDING.md) and [GPU acceleration guide](GPU_ACCELERATION.md) for platform setup.
+
+### Enrolled voice profiles
+
+In Transcript settings, a speaker can enable a passphrase-protected vault, install a pinned WeSpeaker ResNet34 ONNX model, sign the consent statement, and select a short local clip of their voice. The native service keeps names, signatures, and normalized embeddings in a single SQLite payload encrypted with AES-256-GCM. PBKDF2-HMAC-SHA-256 derives the key from the passphrase. The original media stays in its existing location and audio processing runs on-device. [Voice profile service](../frontend/src-tauri/src/voiceprints/mod.rs)
+
+On a saved meeting, **Match enrolled speakers** checks local audio excerpts against the profiles after an explicit confirmation. Only sufficiently long, confidently matched excerpts get a suggested name in the current transcript view. Profile deletion and the disable control invalidate in-flight suggestions. Profiles stay on the device where they were enrolled.

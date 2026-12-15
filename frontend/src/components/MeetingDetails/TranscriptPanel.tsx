@@ -4,7 +4,8 @@ import { Transcript, TranscriptSegmentData } from '@/types';
 import { TranscriptView } from '@/components/TranscriptView';
 import { VirtualizedTranscriptView } from '@/components/VirtualizedTranscriptView';
 import { TranscriptButtonGroup } from './TranscriptButtonGroup';
-import { useMemo } from 'react';
+import { VoiceprintMatchDialog } from './VoiceprintMatchDialog';
+import { useCallback, useMemo, useState } from 'react';
 
 interface TranscriptPanelProps {
   transcripts: Transcript[];
@@ -49,6 +50,12 @@ export function TranscriptPanel({
   meetingFolderPath,
   onRefetchTranscripts,
 }: TranscriptPanelProps) {
+  const [speakerSuggestions, setSpeakerSuggestions] = useState<{ meetingId?: string; labels: Map<string, string> }>();
+  const labels = speakerSuggestions?.meetingId === meetingId ? speakerSuggestions?.labels : undefined;
+  const updateSuggestions = useCallback((labels: Map<string, string>) => {
+    setSpeakerSuggestions({ meetingId, labels });
+  }, [meetingId]);
+
   // Convert transcripts to segments if pagination is not used but we want virtualization
   const convertedSegments = useMemo(() => {
     if (usePagination && segments) {
@@ -76,12 +83,22 @@ export function TranscriptPanel({
           meetingFolderPath={meetingFolderPath}
           onRefetchTranscripts={onRefetchTranscripts}
         />
+        {meetingId && meetingFolderPath && !isRecording && convertedSegments.length > 0 && (
+          <VoiceprintMatchDialog
+            key={meetingId}
+            meetingId={meetingId}
+            segments={convertedSegments}
+            suggestionCount={labels?.size ?? 0}
+            onSuggestions={updateSuggestions}
+          />
+        )}
       </div>
 
       {/* Transcript content - use virtualized view for better performance */}
       <div className="flex-1 overflow-hidden pb-4">
         <VirtualizedTranscriptView
           segments={convertedSegments}
+          speakerSuggestions={labels}
           isRecording={isRecording}
           isPaused={false}
           isProcessing={false}
