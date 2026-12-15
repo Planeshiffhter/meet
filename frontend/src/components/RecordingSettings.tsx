@@ -13,6 +13,7 @@ export interface RecordingPreferences {
   device_selection_version: [number, number];
   save_folder: string;
   auto_save: boolean;
+  echo_cancellation: boolean;
   file_format: string;
   preferred_mic_device: string | null;
   preferred_system_device: string | null;
@@ -26,6 +27,7 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
   const [preferences, setPreferences] = useState<RecordingPreferences>({
     save_folder: '',
     auto_save: true,
+    echo_cancellation: false,
     file_format: 'mp4',
     device_selection_version: [1, 1],
     preferred_mic_device: null,
@@ -138,7 +140,7 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
     }
   };
 
-  const savePreferences = async (prefs: RecordingPreferences) => {
+  const savePreferences = async (prefs: RecordingPreferences, showDeviceSummary = true) => {
     setSaving(true);
     try {
       await invoke('set_recording_preferences', { preferences: prefs });
@@ -147,15 +149,18 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
       setSelectedDevices({ micDevice: saved.preferred_mic_device, systemDevice: saved.preferred_system_device });
       onSave?.(saved);
 
-      // Show success toast with device details
-      const micDevice = prefs.preferred_mic_device ? cachedDeviceLabel(prefs.preferred_mic_device) : 'Default';
-      const systemDevice = prefs.preferred_system_device ? cachedDeviceLabel(prefs.preferred_system_device) : 'Default';
-      toast.success("Device preferences saved", {
-        description: `Microphone: ${micDevice}, System Audio: ${systemDevice}`
-      });
+      if (showDeviceSummary) {
+        const micDevice = saved.preferred_mic_device ? cachedDeviceLabel(saved.preferred_mic_device) : 'Default';
+        const systemDevice = saved.preferred_system_device ? cachedDeviceLabel(saved.preferred_system_device) : 'Default';
+        toast.success('Device preferences saved', {
+          description: `Microphone: ${micDevice}, System Audio: ${systemDevice}`
+        });
+      } else {
+        toast.success('Recording preference saved');
+      }
     } catch (error) {
       console.error('Failed to save recording preferences:', error);
-      toast.error("Failed to save device preferences", {
+      toast.error('Failed to save recording preferences', {
         description: error instanceof Error ? error.message : String(error)
       });
     } finally {
@@ -193,6 +198,22 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
           checked={preferences.auto_save}
           onCheckedChange={handleAutoSaveToggle}
           disabled={saving}
+        />
+      </div>
+
+      <div className="flex items-center justify-between gap-4 p-4 border rounded-lg">
+        <div>
+          <label htmlFor="recording-echo-cancellation" className="font-medium">Microphone Echo Cancellation</label>
+          <p id="recording-echo-cancellation-help" className="text-sm text-gray-600">
+            Reduces speaker playback picked up by the microphone. Applies to the next recording that captures both inputs.
+          </p>
+        </div>
+        <Switch
+          id="recording-echo-cancellation"
+          aria-describedby="recording-echo-cancellation-help"
+          checked={preferences.echo_cancellation}
+          onCheckedChange={enabled => void savePreferences({ ...preferences, echo_cancellation: enabled }, false)}
+          disabled={saving || isRecording}
         />
       </div>
 

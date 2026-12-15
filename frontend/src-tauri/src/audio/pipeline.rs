@@ -7,6 +7,7 @@ use log::{debug, error, info, warn};
 use rubato::{Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction};
 
 use super::devices::AudioDevice;
+use super::echo_cancellation::{RecordingEchoCanceller, SAMPLE_RATE as AEC_SAMPLE_RATE};
 use super::recording_state::{AudioChunk, AudioError, RecordingState, DeviceType};
 use super::audio_processing::{audio_to_mono, LoudnessNormalizer, NoiseSuppressionProcessor, HighPassFilter};
 use super::vad::{ContinuousVadProcessor};
@@ -986,6 +987,7 @@ pub struct AudioPipeline {
     // PROFESSIONAL AUDIO MIXING: Ring buffer + RMS-based mixer
     ring_buffer: AudioMixerRingBuffer,
     mixer: ProfessionalAudioMixer,
+    echo_canceller: Option<RecordingEchoCanceller>,
     // Recording sender for pre-mixed audio
     recording_sender_for_mixed: Option<mpsc::UnboundedSender<AudioChunk>>,
 }
@@ -1062,6 +1064,7 @@ impl AudioPipeline {
             // Initialize professional audio mixing
             ring_buffer,
             mixer,
+            echo_canceller: None,
             recording_sender_for_mixed: None,  // Will be set by manager
         })
     }
@@ -1120,9 +1123,15 @@ impl AudioPipeline {
             let window = self.ring_buffer.extract_aligned(flush);
             #[cfg(not(target_os = "linux"))]
             let window = { let _ = flush; self.ring_buffer.extract_window() };
-            let Some((mic, system)) = window else { break; };
+            let Some((mut mic, system)) = window else { break; };
             #[cfg(target_os = "linux")]
             let timestamp = { let _ = timestamp; (self.ring_buffer.position.unwrap() - mic.len() as u64) as f64 / self.sample_rate as f64 };
+            if let Some(canceller) = &mut self.echo_canceller {
+                if let Err(error) = canceller.process_window(&mut mic, &system) {
+                    warn!("Disabling recording echo cancellation after a processing error: {error}");
+                    self.echo_canceller = None;
+                }
+            }
             self.emit_mixed_window(&mic, &system, timestamp);
         }
     }
@@ -1254,6 +1263,7 @@ impl AudioPipelineManager {
         mic_device_kind: super::device_detection::InputDeviceKind,
         system_device_name: String,
         system_device_kind: super::device_detection::InputDeviceKind,
+        echo_cancellation: bool,
     ) -> Result<()> {
         // Log device information for adaptive buffering
         info!("🎙️ Starting pipeline with device info:");
@@ -1281,6 +1291,9 @@ impl AudioPipelineManager {
         // CRITICAL FIX: Connect recording sender to receive pre-mixed audio
         // This ensures both mic AND system audio are captured in recordings
         pipeline.recording_sender_for_mixed = recording_sender;
+        if echo_cancellation && sample_rate == AEC_SAMPLE_RATE {
+            pipeline.echo_canceller = Some(RecordingEchoCanceller::new());
+        }
 
         let handle = tokio::spawn(async move {
             pipeline.run().await

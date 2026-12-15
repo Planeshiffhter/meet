@@ -161,6 +161,8 @@ jobs:
           cp target/debug/llama-helper frontend/src-tauri/binaries/llama-helper-x86_64-unknown-linux-gnu
       - name: Check native application
         run: cargo check --locked -p meetily --lib
+      - name: Run recording echo cancellation tests
+        run: cargo test --locked -p meetily --lib audio::echo_cancellation::tests -- --test-threads=1
       - name: Run deterministic audio decoder unit tests
         run: cargo test --locked -p meetily --lib audio::decoder::tests -- --test-threads=1
 
