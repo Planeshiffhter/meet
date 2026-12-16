@@ -28,6 +28,7 @@ export default function PageContent({
   onMeetingUpdated,
   onRefetchTranscripts,
   sourceSegmentId,
+  showSummary,
   // Pagination props for efficient transcript loading
   segments,
   hasMore,
@@ -44,6 +45,7 @@ export default function PageContent({
   onMeetingUpdated?: () => Promise<void>;
   onRefetchTranscripts?: () => Promise<void>;
   sourceSegmentId?: string | null;
+  showSummary?: boolean;
   // Pagination props
   segments?: any[];
   hasMore?: boolean;
@@ -150,7 +152,8 @@ export default function PageContent({
 
   useEffect(() => {
     if (sourceSegmentId) setActiveTab('transcript');
-  }, [sourceSegmentId]);
+    else if (showSummary) setActiveTab('summary');
+  }, [sourceSegmentId, showSummary]);
 
   useEffect(() => {
     if (

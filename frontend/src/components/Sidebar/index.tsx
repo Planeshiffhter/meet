@@ -5,6 +5,7 @@ import { ChevronDown, ChevronRight, File, Settings, ChevronLeftCircle, ChevronRi
 import { useRouter, usePathname } from 'next/navigation';
 import Link from 'next/link';
 import { formatTranscriptSourceTime, transcriptSourceHref } from '@/lib/transcript-source';
+import { AskMeetings } from './AskMeetings';
 import { useSidebar } from './SidebarProvider';
 import type { CurrentMeeting } from '@/components/Sidebar/SidebarProvider';
 import { ConfirmationModal } from '../ConfirmationModel/confirmation-modal';
@@ -734,6 +735,8 @@ const Sidebar: React.FC = () => {
               </div>
             )}
           </div>
+
+          {!isCollapsed && <AskMeetings />}
 
           {/* Content area */}
           <div className="flex-1 flex flex-col min-h-0">

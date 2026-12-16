@@ -274,6 +274,7 @@ function MeetingDetailsContent() {
   return <PageContent
     key={meetingId}
     sourceSegmentId={sourceSegmentId}
+    showSummary={searchParams.get('tab') === 'summary'}
     initialSummary={summaryResponse}
     meeting={meetingDetails}
     summaryData={meetingSummary}

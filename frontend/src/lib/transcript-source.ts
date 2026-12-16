@@ -17,3 +17,8 @@ export function formatTranscriptSourceTime(seconds: number | null): string | nul
   const minutes = Math.floor(total / 60);
   return `${minutes}:${String(total % 60).padStart(2, '0')}`;
 }
+
+export function meetingSourceHref(meetingId: string, segmentId: string | null): string {
+  if (segmentId !== null) return transcriptSourceHref(meetingId, segmentId);
+  return `/meeting-details?${new URLSearchParams({ id: meetingId, tab: 'summary' })}`;
+}

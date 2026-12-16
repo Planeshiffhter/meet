@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { formatTranscriptSourceTime, transcriptSourceHref } from '../../src/lib/transcript-source';
+import { meetingSourceHref, formatTranscriptSourceTime, transcriptSourceHref } from '../../src/lib/transcript-source';
 
 test('source links round-trip meeting and segment IDs without transcript content', () => {
   const url = new URL(transcriptSourceHref('meeting&1', 'segment?2'), 'https://example.test');
@@ -12,4 +12,9 @@ test('recording-relative time preserves zero and does not invent a legacy timest
   expect(formatTranscriptSourceTime(125.5)).toBe('2:05');
   expect(formatTranscriptSourceTime(null)).toBeNull();
   expect(formatTranscriptSourceTime(-1)).toBeNull();
+});
+
+test('answer citations distinguish summaries from exact transcript offsets', () => {
+  expect(meetingSourceHref('a&b', null)).toBe('/meeting-details?id=a%26b&tab=summary');
+  expect(meetingSourceHref('a&b', 'later')).toBe(transcriptSourceHref('a&b', 'later'));
 });
