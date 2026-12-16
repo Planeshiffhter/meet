@@ -21,6 +21,12 @@ On Linux x64, use [the installer](scripts/install-linux.sh) for published Debian
 
 ## Key Features in Action
 
+### Meeting exports
+
+Open a saved meeting and select **Export** in the summary toolbar. Set an optional brand name, preparer, and accent color, then save an HTML or Markdown report. **Open for printing** opens the saved HTML in your browser so you can print it or save a PDF.
+
+Use **Subtitles** in the transcript toolbar to save the complete transcript as SRT or WebVTT. Select **Email** in the summary toolbar to edit a follow-up draft, copy it in full, or open it in your mail app. Meet prepares the draft locally and leaves sending to you.
+
 ### 🎯 Local Transcription
 
 Transcribe meetings entirely on your device using **Whisper** or **Parakeet** models. No cloud required.
