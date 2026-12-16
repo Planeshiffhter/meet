@@ -1,0 +1,26 @@
+{
+  "name": "Lesson Recap",
+  "description": "Education — learning goals, key concepts, questions, practice.",
+  "sections": [
+    {
+      "title": "Learning goals",
+      "instruction": "List the learning objectives discussed",
+      "format": "list"
+    },
+    {
+      "title": "Key concepts",
+      "instruction": "Explain the main ideas with examples from the lesson",
+      "format": "paragraph"
+    },
+    {
+      "title": "Questions",
+      "instruction": "List questions and distinguish those left open",
+      "format": "list"
+    },
+    {
+      "title": "Practice",
+      "instruction": "List assigned work, resources and deadlines",
+      "format": "list"
+    }
+  ]
+}

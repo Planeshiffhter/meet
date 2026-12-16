@@ -1,0 +1,26 @@
+{
+  "name": "Customer Onboarding",
+  "description": "Customer Success — goals, setup, blockers, next steps.",
+  "sections": [
+    {
+      "title": "Goals",
+      "instruction": "Summarize the customer’s desired outcomes and how success will be measured",
+      "format": "paragraph"
+    },
+    {
+      "title": "Setup",
+      "instruction": "List completed milestones and remaining setup steps",
+      "format": "list"
+    },
+    {
+      "title": "Blockers",
+      "instruction": "Identify adoption risks and dependencies",
+      "format": "list"
+    },
+    {
+      "title": "Next steps",
+      "instruction": "List commitments by owner and agreed check-in dates",
+      "format": "list"
+    }
+  ]
+}

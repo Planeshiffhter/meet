@@ -1,7 +1,7 @@
 "use client";
 
 import { Transcript, TranscriptSegmentData } from '@/types';
-import { TranscriptView } from '@/components/TranscriptView';
+import { TranscriptSourceExcerpt } from './TranscriptSourceExcerpt';
 import { VirtualizedTranscriptView } from '@/components/VirtualizedTranscriptView';
 import { TranscriptButtonGroup } from './TranscriptButtonGroup';
 import { useMemo } from 'react';
@@ -26,6 +26,8 @@ interface TranscriptPanelProps {
 
   // Retranscription props
   meetingId?: string;
+  sourceSegmentId?: string | null;
+  meetingTitle?: string;
   meetingFolderPath?: string | null;
   onRefetchTranscripts?: () => Promise<void>;
 }
@@ -46,6 +48,8 @@ export function TranscriptPanel({
   loadedCount,
   onLoadMore,
   meetingId,
+  sourceSegmentId,
+  meetingTitle,
   meetingFolderPath,
   onRefetchTranscripts,
 }: TranscriptPanelProps) {
@@ -73,10 +77,15 @@ export function TranscriptPanel({
           onCopyTranscript={onCopyTranscript}
           onOpenMeetingFolder={onOpenMeetingFolder}
           meetingId={meetingId}
+          meetingTitle={meetingTitle}
           meetingFolderPath={meetingFolderPath}
           onRefetchTranscripts={onRefetchTranscripts}
         />
       </div>
+
+      {meetingId && sourceSegmentId && (
+        <TranscriptSourceExcerpt key={sourceSegmentId} meetingId={meetingId} segmentId={sourceSegmentId} />
+      )}
 
       {/* Transcript content - use virtualized view for better performance */}
       <div className="flex-1 overflow-hidden pb-4">

@@ -45,6 +45,10 @@ pub struct TranscriptSearchResult {
     #[serde(rename = "matchContext")]
     pub match_context: String,
     pub timestamp: String,
+    #[serde(rename = "segmentId")]
+    pub segment_id: String,
+    #[serde(rename = "audioStartTime")]
+    pub audio_start_time: Option<f64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -417,6 +421,17 @@ pub async fn api_search_transcripts<R: Runtime>(
             Err(format!("Failed to search transcripts: {}", e))
         }
     }
+}
+
+#[tauri::command]
+pub async fn api_get_transcript_source(
+    state: tauri::State<'_, AppState>,
+    meeting_id: String,
+    segment_id: String,
+) -> Result<Option<crate::database::models::Transcript>, String> {
+    TranscriptsRepository::get_transcript_source(state.db_manager.pool(), &meeting_id, &segment_id)
+        .await
+        .map_err(|_| "Could not load the transcript source".to_string())
 }
 
 #[tauri::command]
