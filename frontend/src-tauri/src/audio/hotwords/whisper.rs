@@ -1,4 +1,8 @@
-use std::{ffi::c_void, slice};
+use std::{
+    ffi::c_void,
+    slice,
+    sync::{Arc, Mutex},
+};
 use whisper_rs::{
     FullParams, WhisperContext, WhisperError, WhisperState, WhisperSysContext, WhisperSysState,
     WhisperTokenData,
@@ -6,7 +10,7 @@ use whisper_rs::{
 
 use super::{
     snapshot,
-    trie::{TokenBias, MAX_PHRASE_TOKENS},
+    trie::{spelling_phrases, TokenBias, MAX_PHRASE_TOKENS},
 };
 
 struct WhisperBias {
@@ -15,62 +19,73 @@ struct WhisperBias {
     end_token: i32,
 }
 
-fn compile(ctx: &WhisperContext, phrases: &[String]) -> WhisperBias {
-    let end_token = ctx.token_eot();
-    let mut trie = TokenBias::new();
-    for phrase in phrases {
-        let lowercase = phrase.to_lowercase();
-        for spelling in [phrase.as_str(), lowercase.as_str()] {
-            let boundary = format!(" {spelling}");
-            for (text, start_only) in [(spelling, true), (boundary.as_str(), false)] {
-                let Ok(tokens) = ctx.tokenize(text, MAX_PHRASE_TOKENS) else {
-                    continue;
-                };
-                if tokens.iter().any(|token| *token < 0 || *token >= end_token) {
-                    continue;
-                }
-                if tokens
-                    .first()
-                    .and_then(|&token| ctx.token_to_str(token).ok())
-                    .is_some_and(|piece| piece.trim().is_empty())
-                {
-                    continue;
-                }
-                trie.insert(&tokens, start_only);
-            }
-        }
-    }
-    WhisperBias {
-        vocabulary_size: ctx.n_vocab() as usize,
-        end_token,
-        trie,
-    }
+struct CachedBias {
+    phrases: Arc<[String]>,
+    bias: Arc<WhisperBias>,
 }
 
-pub(crate) fn transcribe(
-    ctx: &WhisperContext,
-    state: &mut WhisperState,
-    mut params: FullParams<'_, '_>,
-    audio: &[f32],
-    translate: bool,
-) -> Result<i32, WhisperError> {
-    let phrases = snapshot();
-    if translate || phrases.is_empty() {
-        return state.full(params, audio);
-    }
-    let bias = compile(ctx, &phrases);
-    if !bias.trie.is_empty() {
-        // whisper_full_with_state runs synchronously and joins its decoder
-        // workers before returning. All callbacks read this same immutable bias.
-        // The pointer is valid until state.full returns.
-        unsafe {
-            params.set_filter_logits_callback(Some(bias_logits));
-            params.set_filter_logits_callback_user_data(
-                (&bias as *const WhisperBias).cast_mut().cast(),
-            );
+/// The token graph is specific to the loaded model. Its immutable snapshot
+/// can be shared by parallel decodes while a newer vocabulary is compiled.
+pub(crate) struct Decoder {
+    context: WhisperContext,
+    cached: Mutex<Option<CachedBias>>,
+}
+
+impl Decoder {
+    pub(crate) fn new(context: WhisperContext) -> Self {
+        Self {
+            context,
+            cached: Mutex::new(None),
         }
     }
-    state.full(params, audio)
+
+    fn compile(&self, phrases: Arc<[String]>) -> Arc<WhisperBias> {
+        let mut cached = self.cached.lock().unwrap();
+        if let Some(previous) = cached
+            .as_ref()
+            .filter(|previous| Arc::ptr_eq(&previous.phrases, &phrases))
+        {
+            return previous.bias.clone();
+        }
+        let end_token = self.context.token_eot();
+        let pieces = (0..end_token).filter_map(|id| {
+            self.context
+                .token_to_cstr(id)
+                .ok()
+                .map(|piece| (id, piece.to_bytes()))
+        });
+        let bias = Arc::new(WhisperBias {
+            trie: spelling_phrases(pieces, &phrases),
+            vocabulary_size: self.context.n_vocab() as usize,
+            end_token,
+        });
+        *cached = Some(CachedBias {
+            phrases,
+            bias: bias.clone(),
+        });
+        bias
+    }
+
+    pub(crate) fn transcribe(
+        &self,
+        mut params: FullParams<'_, '_>,
+        audio: &[f32],
+        translate: bool,
+    ) -> Result<WhisperState, WhisperError> {
+        let mut state = self.context.create_state()?;
+        let phrases = snapshot();
+        let bias = (!translate && !phrases.is_empty()).then(|| self.compile(phrases));
+        if let Some(bias) = bias.as_ref().filter(|bias| !bias.trie.is_empty()) {
+            // whisper_full_with_state runs synchronously and joins its decoder
+            // workers before returning. This immutable snapshot lives until then.
+            unsafe {
+                params.set_filter_logits_callback(Some(bias_logits));
+                params.set_filter_logits_callback_user_data(Arc::as_ptr(bias).cast_mut().cast());
+            }
+        }
+        state.full(params, audio)?;
+        Ok(state)
+    }
 }
 
 unsafe extern "C" fn bias_logits(

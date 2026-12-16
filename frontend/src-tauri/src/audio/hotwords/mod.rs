@@ -95,7 +95,11 @@ pub(crate) fn parakeet_bias(vocab: &[String], blank: i32) -> Option<TokenBias> {
     if phrases.is_empty() {
         return None;
     }
-    let trie = trie::parakeet_phrases(vocab, blank, &phrases);
+    let pieces = vocab.iter().enumerate().filter_map(|(id, piece)| {
+        (id as i32 != blank && !piece.trim_start().starts_with('<'))
+            .then_some((id as i32, piece.as_bytes()))
+    });
+    let trie = trie::spelling_phrases(pieces, &phrases);
     (!trie.is_empty()).then_some(trie)
 }
 
@@ -156,24 +160,25 @@ mod tests {
         let _guard = SAVE.lock().unwrap();
         let original = snapshot();
         let directory = PathBuf::from(std::env::var_os("MEET_HOTWORD_TEST_DIR").unwrap());
-        let whisper = WhisperContext::new_with_params(
-            directory.join("whisper-en-q5_1.bin").to_str().unwrap(),
-            WhisperContextParameters {
-                use_gpu: false,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let whisper = whisper::Decoder::new(
+            WhisperContext::new_with_params(
+                directory.join("whisper-en-q5_1.bin").to_str().unwrap(),
+                WhisperContextParameters {
+                    use_gpu: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        );
         let mut parakeet = ParakeetModel::new(directory.join("parakeet"), true).unwrap();
         let transcribe = |parakeet: &mut ParakeetModel, samples: &[f32]| {
-            let mut state = whisper.create_state().unwrap();
             let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
             params.set_n_threads(2);
             params.set_language(Some("en"));
             params.set_no_timestamps(true);
             params.set_print_progress(false);
             params.set_print_realtime(false);
-            whisper::transcribe(&whisper, &mut state, params, samples, false).unwrap();
+            let state = whisper.transcribe(params, samples, false).unwrap();
             let whisper_text = (0..state.full_n_segments().unwrap())
                 .map(|index| state.full_get_segment_text_lossy(index).unwrap())
                 .collect::<Vec<_>>()
@@ -198,6 +203,18 @@ mod tests {
             assert!(!without.0.trim().is_empty() && !without.1.trim().is_empty());
             assert!(!with.0.trim().is_empty() && !with.1.trim().is_empty());
             assert_eq!(cleared, without);
+            if stem == "luma" {
+                assert!(
+                    with.0.contains("Luma Zentro"),
+                    "Whisper missed the configured spelling: {}",
+                    with.0
+                );
+                assert!(
+                    with.1.contains("Luma Zentro"),
+                    "Parakeet missed the configured spelling: {}",
+                    with.1
+                );
+            }
             if stem == "control" {
                 assert_eq!(with, without);
             }

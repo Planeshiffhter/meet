@@ -13,6 +13,7 @@ use reqwest::Client;
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
 use crate::config::WHISPER_MODEL_CATALOG;
+use crate::audio::hotwords::whisper::Decoder;
 use super::acceleration::{whisper_context_acceleration_for, WhisperCompiledBackend};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,7 +68,7 @@ const CANCEL_DOWNLOAD_CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct WhisperEngine {
     models_dir: PathBuf,
-    current_context: Arc<RwLock<Option<WhisperContext>>>,
+    current_context: Arc<RwLock<Option<Decoder>>>,
     current_model: Arc<RwLock<Option<String>>>,
     available_models: Arc<RwLock<HashMap<String, ModelInfo>>>,
     // A model remains active until its owning worker has completed cleanup.
@@ -341,7 +342,7 @@ impl WhisperEngine {
                 };
 
                 // Update current context and model
-                *self.current_context.write().await = Some(ctx);
+                *self.current_context.write().await = Some(Decoder::new(ctx));
                 *self.current_model.write().await = Some(model_name.to_string());
 
                 // Enhanced acceleration status reporting
@@ -610,10 +611,7 @@ impl WhisperEngine {
         let (num_segments, state) = {
             // let _suppressor = crate::whisper_engine::StderrSuppressor::new();
 
-            let mut state = ctx.create_state()?;
-            crate::audio::hotwords::whisper::transcribe(
-                ctx, &mut state, params, &audio_data, should_translate,
-            )?;
+            let state = ctx.transcribe(params, &audio_data, should_translate)?;
             let num_segments = state.full_n_segments();
 
             (num_segments, state)
@@ -700,10 +698,7 @@ impl WhisperEngine {
         params.set_max_len(200);
         params.set_single_segment(false);
 
-        let mut state = ctx.create_state()?;
-        crate::audio::hotwords::whisper::transcribe(
-            ctx, &mut state, params, &audio_data, should_translate,
-        )?;
+        let state = ctx.transcribe(params, &audio_data, should_translate)?;
         let num_segments = state.full_n_segments()?;
         let mut result = String::new();
 

@@ -23,6 +23,7 @@ impl TokenBias {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn insert(&mut self, tokens: &[i32], start_only: bool) {
         if tokens.is_empty() || tokens.len() > MAX_PHRASE_TOKENS {
             return;
@@ -97,18 +98,16 @@ impl TokenBias {
     }
 }
 
-/// Parakeet can emit the same word using different SentencePiece tokens. Build
-/// a spelling trie and add a token transition for every supported substring,
-/// so any complete tokenization can follow the same phrase.
-pub(super) fn parakeet_phrases(vocab: &[String], blank: i32, phrases: &[String]) -> TokenBias {
-    let pieces: HashMap<_, _> = vocab
-        .iter()
-        .enumerate()
-        .filter_map(|(id, piece)| {
-            let text = piece.trim();
-            (id as i32 != blank && !text.is_empty() && !text.starts_with('<'))
-                .then_some((piece.as_str(), id as i32))
-        })
+/// A decoder can emit the same spelling using different subword tokens. Add
+/// transitions for every supported substring so each valid split can receive
+/// a boost. Byte transitions also cover Whisper's split UTF-8 tokens.
+pub(super) fn spelling_phrases<'a>(
+    pieces: impl Iterator<Item = (i32, &'a [u8])>,
+    phrases: &[String],
+) -> TokenBias {
+    let pieces: HashMap<_, _> = pieces
+        .filter(|(_, bytes)| bytes.iter().any(|value| !value.is_ascii_whitespace()))
+        .map(|(id, bytes)| (bytes, id))
         .collect();
     let longest_piece = pieces.keys().map(|piece| piece.len()).max().unwrap_or(0);
     let mut trie = TokenBias::new();
@@ -119,9 +118,10 @@ pub(super) fn parakeet_phrases(vocab: &[String], blank: i32, phrases: &[String])
         for variant in [phrase.as_str(), lower.as_str()] {
             let boundary = format!(" {variant}");
             for (text, root) in [(boundary.as_str(), ANY_WORD), (variant, AT_START)] {
+                let text = text.as_bytes();
                 let mut at = root;
                 let mut positions = Vec::new();
-                for (offset, letter) in text.char_indices() {
+                for (offset, &letter) in text.iter().enumerate() {
                     positions.push((offset, at));
                     if let Some(&child) = spelling[at].get(&letter) {
                         at = child;
@@ -195,13 +195,30 @@ mod tests {
     }
 
     #[test]
-    fn tokenizes_boundary_prefixed_parakeet_phrases_and_skips_unknown_terms() {
-        let vocab = ["<blk>", " al", "pha", " alpha", " bê", "ta", "alph"].map(str::to_string);
-        let trie = parakeet_phrases(&vocab, 0, &["Alpha bêta".into(), "unknown".into()]);
+    fn tokenizes_boundary_prefixed_phrases_and_skips_unknown_terms() {
+        let vocab = ["<blk>", " al", "pha", " alpha", " bê", "ta", "alph"];
+        let pieces = vocab
+            .iter()
+            .enumerate()
+            .skip(1)
+            .map(|(id, text)| (id as i32, text.as_bytes()));
+        let trie = spelling_phrases(pieces, &["Alpha bêta".into(), "unknown".into()]);
         let complete = |prefix| trie.follow(ANY_WORD, prefix).unwrap();
         assert!(complete(&[]).children.contains_key(&3));
         assert_eq!(complete(&[]).children.len(), 2);
         assert!(complete(&[3, 4, 5]).children.is_empty());
         assert!(complete(&[1, 2]).children.contains_key(&4));
+
+        let split_utf8 = [
+            (1, b" \xc3".as_slice()),
+            (2, b"\xa9".as_slice()),
+            (3, b"cho".as_slice()),
+        ];
+        let trie = spelling_phrases(split_utf8.into_iter(), &["écho".into()]);
+        assert!(trie
+            .follow(ANY_WORD, &[1, 2])
+            .unwrap()
+            .children
+            .contains_key(&3));
     }
 }
