@@ -1,0 +1,26 @@
+{
+  "name": "Account Review",
+  "description": "Customer Success — outcomes, feedback, renewal, commitments.",
+  "sections": [
+    {
+      "title": "Outcomes",
+      "instruction": "Summarize value delivered and reported adoption metrics",
+      "format": "paragraph"
+    },
+    {
+      "title": "Feedback",
+      "instruction": "List customer requests and unresolved problems",
+      "format": "list"
+    },
+    {
+      "title": "Renewal",
+      "instruction": "Record any stated concerns and decision dates without predicting renewal",
+      "format": "paragraph"
+    },
+    {
+      "title": "Commitments",
+      "instruction": "List agreed actions, owners and follow-up dates",
+      "format": "list"
+    }
+  ]
+}

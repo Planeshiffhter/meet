@@ -16,27 +16,44 @@ pub fn get_builtin_templates() -> Vec<(&'static str, &'static str)> {
     vec![
         ("daily_standup", DAILY_STANDUP),
         ("standard_meeting", STANDARD_MEETING),
+        (
+            "engineering_incident",
+            include_str!("../../../templates/engineering_incident.json"),
+        ),
+        (
+            "engineering_design",
+            include_str!("../../../templates/engineering_design.json"),
+        ),
+        (
+            "success_onboarding",
+            include_str!("../../../templates/success_onboarding.json"),
+        ),
+        (
+            "success_review",
+            include_str!("../../../templates/success_review.json"),
+        ),
+        (
+            "education_lesson",
+            include_str!("../../../templates/education_lesson.json"),
+        ),
+        (
+            "education_advising",
+            include_str!("../../../templates/education_advising.json"),
+        ),
     ]
 }
 
-/// Get a built-in template by identifier
-///
-/// # Arguments
-/// * `id` - Template identifier (e.g., "daily_standup", "standard_meeting")
-///
-/// # Returns
-/// The template JSON content if found, None otherwise
 pub fn get_builtin_template(id: &str) -> Option<&'static str> {
-    match id {
-        "daily_standup" => Some(DAILY_STANDUP),
-        "standard_meeting" => Some(STANDARD_MEETING),
-        _ => None,
-    }
+    get_builtin_templates()
+        .into_iter()
+        .find_map(|(key, json)| (id == key).then_some(json))
 }
 
-/// List all built-in template identifiers
 pub fn list_builtin_template_ids() -> Vec<&'static str> {
-    vec!["daily_standup", "standard_meeting"]
+    get_builtin_templates()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
 }
 
 #[cfg(test)]
@@ -53,6 +70,25 @@ mod tests {
                 id,
                 result.err()
             );
+        }
+    }
+
+    #[test]
+    fn packs_are_available_without_a_resource_directory() {
+        for prefix in ["engineering_", "success_", "education_"] {
+            let ids: Vec<_> = list_builtin_template_ids()
+                .into_iter()
+                .filter(|id| id.starts_with(prefix))
+                .collect();
+            assert_eq!(ids.len(), 2);
+            for id in ids {
+                let template: super::super::types::Template =
+                    serde_json::from_str(get_builtin_template(id).unwrap()).unwrap();
+                template.validate().unwrap();
+                assert!(template
+                    .to_section_instructions()
+                    .contains(&template.sections[0].title));
+            }
         }
     }
 

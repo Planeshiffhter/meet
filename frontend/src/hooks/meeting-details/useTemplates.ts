@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { invoke as invokeTauri } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
+import { defaultTemplate, STANDARD_TEMPLATE } from '@/lib/template-preference';
 import Analytics from '@/lib/analytics';
 
 export interface TemplateInfo {
@@ -11,19 +12,23 @@ export interface TemplateInfo {
 
 export function useTemplates() {
   const [availableTemplates, setAvailableTemplates] = useState<TemplateInfo[]>([]);
-  const [selectedTemplate, setSelectedTemplate] = useState<string>('standard_meeting');
+  const [selectedTemplate, setSelectedTemplate] = useState<string>(STANDARD_TEMPLATE);
 
   // Fetch available templates on mount
   useEffect(() => {
+    let active = true;
     const fetchTemplates = async () => {
       try {
         const templates = await invokeTauri<TemplateInfo[]>('api_list_templates');
+        if (!active) return;
         setAvailableTemplates(templates);
+        setSelectedTemplate(defaultTemplate(templates));
       } catch (error) {
         console.error('Failed to fetch templates:', error);
       }
     };
     fetchTemplates();
+    return () => { active = false; };
   }, []);
 
   const handleTemplateSaved = useCallback((template: TemplateInfo) => {
