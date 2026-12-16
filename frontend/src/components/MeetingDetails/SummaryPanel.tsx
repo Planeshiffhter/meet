@@ -1,5 +1,7 @@
 "use client";
 
+import { SummaryWebhookDialog } from './SummaryWebhookDialog';
+import { webhookPreview } from '@/lib/summary-webhook';
 import { MeetingSummary, Summary, Transcript } from '@/types';
 import { BlockNoteSummaryView, BlockNoteSummaryViewRef } from '@/components/AISummary/BlockNoteSummaryView';
 import { EmptyStateSummary } from '@/components/EmptyStateSummary';
@@ -325,6 +327,13 @@ export function SummaryPanel({
                 onDraftEmail={() => void openExport('email')}
               />
             </div>
+          )}
+          {hasSummary && !isSummaryLoading && (
+            <SummaryWebhookDialog
+              key={meeting.id}
+              meetingTitle={meetingTitle || meeting.title}
+              readMarkdown={() => webhookPreview(summaryRef.current, aiSummary)}
+            />
           )}
         </div>
       </div>
