@@ -1,0 +1,47 @@
+# Local speech turn detection
+
+Meet's Tauri commands accept a live stream of mono 16 kHz PCM. Silero detects speech activity. After 60 ms of Silero-confirmed quiet, Smart Turn scores whether the preceding speech sounds complete. An uncertain result leaves the turn open until speech resumes or the configurable silence timeout passes. The service keeps up to eight seconds of audio context in memory and returns timestamps and an optional completion probability.
+
+Download Smart Turn once with `install_turn_detection_model`. `turn_detection_model_installed` verifies the cached model using the pinned SHA-256. The model is Pipecat Smart Turn v3.2 CPU under BSD-2-Clause. [Pinned artifact](https://github.com/pipecat-ai/pipecat/blob/8ffe55125d16cd5260fb4decd8cab3857f5b2879/src/pipecat/audio/turn/smart_turn/data/smart-turn-v3.2-cpu.onnx)
+
+## Tauri commands
+
+| Command | Arguments | Result |
+| --- | --- | --- |
+| `open_turn_detection` | Optional `options` with `completionThreshold` and `silenceTimeoutMs` | Local stream ID |
+| `push_turn_audio` | `streamId`, `startSample`, and 1 to 1,600 normalized PCM samples in `samples` | `nextSample` and zero or more `turns` |
+| `close_turn_detection` | `streamId` | Releases the stream and its audio context |
+
+Start at sample zero, await each result, then use `nextSample` for the following chunk. Send 480-sample chunks for the quickest detection at the service's 30 ms frame size. One stream can be open at a time. Close the stream when the audio source ends. `completionThreshold` defaults to `0.85` and accepts `0.5` through `0.99`. `silenceTimeoutMs` defaults to `750` and accepts `400` through `3000`.
+
+Each turn reports `startMs`, `speechEndMs`, `decisionMs`, `reason`, and `completionProbability`. All times are relative to the start of the PCM stream. A `semantic` result includes the model probability. A `silenceTimeout` result uses `null` for `completionProbability`. The difference between `decisionMs` and `speechEndMs` measures quiet audio observed by Silero. PCM arrival, IPC scheduling, and inference also contribute to actual end-to-end latency.
+
+```ts
+import { invoke } from '@tauri-apps/api/core';
+
+type Turn = {
+  startMs: number;
+  speechEndMs: number;
+  decisionMs: number;
+  reason: 'semantic' | 'silenceTimeout';
+  completionProbability: number | null;
+};
+
+async function observeTurns(chunks: AsyncIterable<Float32Array>, onTurn: (turn: Turn) => void) {
+  const streamId = await invoke<string>('open_turn_detection');
+  let startSample = 0;
+  try {
+    for await (const samples of chunks) {
+      const result = await invoke<{ nextSample: number; turns: Turn[] }>('push_turn_audio', {
+        streamId,
+        startSample,
+        samples: Array.from(samples),
+      });
+      startSample = result.nextSample;
+      result.turns.forEach(onTurn);
+    }
+  } finally {
+    await invoke('close_turn_detection', { streamId });
+  }
+}
+```

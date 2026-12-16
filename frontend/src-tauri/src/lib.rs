@@ -573,6 +573,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .manage(audio::turn_detection::Service::default())
         .manage(whisper_engine::parallel_commands::ParallelProcessorState::new())
         .manage(Arc::new(RwLock::new(
             None::<notifications::manager::NotificationManager<tauri::Wry>>,
@@ -730,6 +731,11 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            audio::turn_detection::turn_detection_model_installed,
+            audio::turn_detection::install_turn_detection_model,
+            audio::turn_detection::open_turn_detection,
+            audio::turn_detection::push_turn_audio,
+            audio::turn_detection::close_turn_detection,
             start_recording,
             stop_recording,
             is_recording,
