@@ -1,5 +1,6 @@
 "use client"
 
+import { DefaultTemplatePicker } from '@/components/DefaultTemplatePicker';
 import { useEffect, useState, useRef } from "react"
 import { Switch } from "./ui/switch"
 import { FolderOpen } from "lucide-react"
@@ -148,6 +149,8 @@ export function PreferenceSettings() {
 
   return (
     <div className="space-y-6">
+      <DefaultTemplatePicker />
+
       {/* Notifications Section */}
       <div className="bg-white rounded-lg border border-gray-200 p-6 shadow-sm">
         <div className="flex items-center justify-between">

@@ -1,11 +1,14 @@
 "use client";
 
+import { SummaryWebhookDialog } from './SummaryWebhookDialog';
+import { webhookPreview } from '@/lib/summary-webhook';
 import { MeetingSummary, Summary, Transcript } from '@/types';
 import { BlockNoteSummaryView, BlockNoteSummaryViewRef } from '@/components/AISummary/BlockNoteSummaryView';
 import { EmptyStateSummary } from '@/components/EmptyStateSummary';
 import { ModelConfig } from '@/components/ModelSettingsModal';
 import { SummaryGeneratorButtonGroup } from './SummaryGeneratorButtonGroup';
 import { SummaryUpdaterButtonGroup } from './SummaryUpdaterButtonGroup';
+import { ExportReportDialog, ExportReportTab } from './ExportReportDialog';
 import Analytics from '@/lib/analytics';
 import { useEffect, useRef, useState, RefObject } from 'react';
 import { toast } from 'sonner';
@@ -14,6 +17,7 @@ import { Button } from '@/components/ui/button';
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover';
 import { LanguagePickerPopover } from '@/components/LanguagePickerPopover';
 import { useRecentLanguages } from '@/hooks/useRecentLanguages';
+import type { TemplateInfo } from '@/hooks/meeting-details/useTemplates';
 import { labelForCode } from '@/lib/summary-languages';
 import {
   readMeetingSummaryLanguage,
@@ -21,6 +25,7 @@ import {
   SummaryLanguageStorage,
 } from '@/lib/summary-language-preferences';
 import { hasVisibleSummaryContent } from '@/lib/summary-content';
+import { extractSummaryMarkdown } from '@/lib/export-utils';
 
 interface SummaryPanelProps {
   meeting: {
@@ -49,9 +54,10 @@ interface SummaryPanelProps {
   summaryError: string | null;
   onRegenerateSummary: () => Promise<void>;
   getSummaryStatusMessage: (status: 'idle' | 'processing' | 'summarizing' | 'regenerating' | 'completed' | 'error') => string;
-  availableTemplates: Array<{ id: string, name: string, description: string }>;
+  availableTemplates: TemplateInfo[];
   selectedTemplate: string;
   onTemplateSelect: (templateId: string, templateName: string) => void;
+  onTemplateSaved: (template: TemplateInfo) => void;
   isModelConfigLoading?: boolean;
   onOpenModelSettings?: (openFn: () => void) => void;
 }
@@ -82,12 +88,21 @@ export function SummaryPanel({
   availableTemplates,
   selectedTemplate,
   onTemplateSelect,
+  onTemplateSaved,
   isModelConfigLoading = false,
   onOpenModelSettings,
 }: SummaryPanelProps) {
   const [summaryLang, setSummaryLang] = useState<string | null>(null);
   const [summaryLangStorage, setSummaryLangStorage] = useState<SummaryLanguageStorage>('metadata');
   const [langPickerOpen, setLangPickerOpen] = useState(false);
+  const [exportDraft, setExportDraft] = useState<{
+    meetingId: string;
+    title: string;
+    date: string;
+    markdown: string;
+    tab: ExportReportTab;
+  } | null>(null);
+  const exportRequestVersion = useRef(0);
   const languageLoadVersionRef = useRef(0);
   const activeMeetingIdRef = useRef(meeting.id);
   const languageSaveVersionRef = useRef(0);
@@ -103,6 +118,40 @@ export function SummaryPanel({
   } | null>(null);
   activeMeetingIdRef.current = meeting.id;
   const { addRecent } = useRecentLanguages();
+
+  useEffect(() => {
+    setExportDraft(null);
+    return () => { exportRequestVersion.current += 1; };
+  }, [meeting.id]);
+
+  const openExport = async (tab: ExportReportTab) => {
+    const request = ++exportRequestVersion.current;
+    const meetingId = meeting.id;
+    const isCurrent = () => request === exportRequestVersion.current
+      && meetingId === activeMeetingIdRef.current;
+
+    try {
+      const editor = summaryRef.current;
+      const editorMarkdown = await editor?.getMarkdown({ fallbackToSaved: !editor.isDirty });
+      if (!isCurrent()) return;
+      const markdown = editor?.isDirty
+        ? editorMarkdown ?? ''
+        : extractSummaryMarkdown(aiSummary, editorMarkdown);
+      if (!markdown.trim()) {
+        toast.error('No summary content available to export');
+        return;
+      }
+      setExportDraft({
+        meetingId,
+        title: meetingTitle || meeting.title,
+        date: meeting.created_at,
+        markdown,
+        tab,
+      });
+    } catch {
+      if (isCurrent()) toast.error('Could not prepare the summary for export');
+    }
+  };
 
   const effectiveLangLabel = summaryLang ? labelForCode(summaryLang) : 'Auto';
   const isLocalFallbackLanguage = summaryLangStorage === 'local_fallback';
@@ -258,6 +307,7 @@ export function SummaryPanel({
               availableTemplates={availableTemplates}
               selectedTemplate={selectedTemplate}
               onTemplateSelect={onTemplateSelect}
+              onTemplateSaved={onTemplateSaved}
               hasTranscripts={transcripts.length > 0}
               hasSummary={hasSummary}
               isModelConfigLoading={isModelConfigLoading}
@@ -273,8 +323,17 @@ export function SummaryPanel({
                 isDirty={isSummaryDirty}
                 onSave={onSaveAll}
                 onCopy={onCopySummary}
+                onExport={() => void openExport('report')}
+                onDraftEmail={() => void openExport('email')}
               />
             </div>
+          )}
+          {hasSummary && !isSummaryLoading && (
+            <SummaryWebhookDialog
+              key={meeting.id}
+              meetingTitle={meetingTitle || meeting.title}
+              readMarkdown={() => webhookPreview(summaryRef.current, aiSummary)}
+            />
           )}
         </div>
       </div>
@@ -324,6 +383,15 @@ export function SummaryPanel({
             </div>
           )}
         </div>
+      )}
+      {exportDraft?.meetingId === meeting.id && (
+        <ExportReportDialog
+          meetingTitle={exportDraft.title}
+          meetingCreatedAt={exportDraft.date}
+          summaryMarkdown={exportDraft.markdown}
+          initialTab={exportDraft.tab}
+          onClose={() => setExportDraft(null)}
+        />
       )}
     </div>
   );

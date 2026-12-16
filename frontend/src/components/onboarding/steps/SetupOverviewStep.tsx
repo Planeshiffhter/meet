@@ -1,3 +1,4 @@
+import { DefaultTemplatePicker } from '@/components/DefaultTemplatePicker';
 import React, { useEffect, useState } from 'react';
 import { Info } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -87,6 +88,8 @@ export function SetupOverviewStep() {
           </div>
         </div>
 
+
+        <DefaultTemplatePicker />
 
         {/* CTA Section */}
         <div className="w-full max-w-xs space-y-4">
