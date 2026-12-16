@@ -137,6 +137,18 @@ pub async fn generate_with_builtin(
     user_prompt: &str,
     cancellation_token: Option<&CancellationToken>,
 ) -> Result<String> {
+    // The helper uses one stdin/stdout pair without request IDs. Keep model
+    // selection, generation and its response together for Ask and summaries.
+    static GENERATION: Mutex<()> = Mutex::const_new(());
+    let _turn = if let Some(token) = cancellation_token {
+        tokio::select! {
+            _ = token.cancelled() => return Err(anyhow!("Generation cancelled while queued")),
+            guard = GENERATION.lock() => guard,
+        }
+    } else {
+        GENERATION.lock().await
+    };
+
     // Check cancellation at start
     if let Some(token) = cancellation_token {
         if token.is_cancelled() {

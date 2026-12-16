@@ -38,11 +38,13 @@ pub(crate) use perf_trace;
 // Declare audio module
 pub mod analytics;
 pub mod api;
+mod ask_meetings;
 pub mod audio;
 pub mod config;
 pub mod console_utils;
 pub mod database;
 pub mod doodle;
+mod meeting_export;
 pub mod notifications;
 pub mod ollama;
 pub mod onboarding;
@@ -53,6 +55,7 @@ pub mod openrouter;
 pub mod parakeet_engine;
 pub mod state;
 pub mod summary;
+mod summary_webhook;
 pub mod tray;
 pub mod utils;
 pub mod whisper_engine;
@@ -706,6 +709,9 @@ pub fn run() {
             .expect("Failed to initialize database");
 
             // Initialize bundled templates directory for dynamic template discovery
+            if let Ok(app_data_dir) = _app.path().app_data_dir() {
+                summary::templates::set_managed_templates_dir(app_data_dir.join("templates"));
+            }
             log::info!("Initializing bundled templates directory...");
             if let Ok(resource_path) = _app.handle().path().resource_dir() {
                 let templates_dir = resource_path.join("templates");
@@ -736,6 +742,8 @@ pub fn run() {
             get_transcription_status,
             read_audio_file,
             save_transcript,
+            meeting_export::save_meeting_export,
+            meeting_export::open_meeting_follow_up,
             doodle::doodle_sync,
             analytics::commands::init_analytics,
             analytics::commands::disable_analytics,
@@ -835,6 +843,8 @@ pub fn run() {
             groq::groq::get_groq_models,
             api::api_get_meetings,
             api::api_search_transcripts,
+            api::api_get_transcript_source,
+            ask_meetings::ask_meetings,
             api::api_get_profile,
             api::api_save_profile,
             api::api_update_profile,
@@ -863,6 +873,7 @@ pub fn run() {
             // Summary commands
             summary::commands::api_process_transcript,
             summary::commands::api_get_summary,
+            summary_webhook::send_summary_webhook,
             summary::commands::api_save_meeting_summary,
             summary::commands::api_get_meeting_summary_language,
             summary::commands::api_save_meeting_summary_language,
@@ -874,6 +885,10 @@ pub fn run() {
             summary::template_commands::api_list_templates,
             summary::template_commands::api_get_template_details,
             summary::template_commands::api_validate_template,
+            summary::template_commands::api_get_template_definition,
+            summary::template_commands::api_save_template_definition,
+            summary::template_commands::api_import_template_definition,
+            summary::template_commands::api_export_template_definition,
             // Built-in AI commands
             summary::summary_engine::commands::builtin_ai_list_models,
             summary::summary_engine::commands::builtin_ai_get_model_info,

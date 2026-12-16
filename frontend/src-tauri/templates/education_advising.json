@@ -1,0 +1,26 @@
+{
+  "name": "Advising Session",
+  "description": "Education — goals, progress, resources, plan.",
+  "sections": [
+    {
+      "title": "Goals",
+      "instruction": "Summarize the learner’s goals in their own terms",
+      "format": "paragraph"
+    },
+    {
+      "title": "Progress",
+      "instruction": "Describe reported achievements and barriers without inferring personal traits",
+      "format": "paragraph"
+    },
+    {
+      "title": "Resources",
+      "instruction": "List recommended materials and support services",
+      "format": "list"
+    },
+    {
+      "title": "Plan",
+      "instruction": "List the next actions and agreed review dates",
+      "format": "list"
+    }
+  ]
+}

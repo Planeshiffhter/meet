@@ -1,0 +1,26 @@
+{
+  "name": "Design Review",
+  "description": "Engineering — problem, alternatives, decision, open questions.",
+  "sections": [
+    {
+      "title": "Problem",
+      "instruction": "State the problem, users and constraints",
+      "format": "paragraph"
+    },
+    {
+      "title": "Alternatives",
+      "instruction": "List the options and their trade-offs",
+      "format": "list"
+    },
+    {
+      "title": "Decision",
+      "instruction": "Summarize the chosen design and rationale or note that a decision is pending",
+      "format": "paragraph"
+    },
+    {
+      "title": "Open questions",
+      "instruction": "List unresolved risks and follow-up owners",
+      "format": "list"
+    }
+  ]
+}
