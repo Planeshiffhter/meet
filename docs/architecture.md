@@ -71,6 +71,8 @@ For audio changes, start in the relevant subsystem:
 
 ## Transcription and Model Management
 
+In Transcript settings, **Transcription Vocabulary** accepts one local name, acronym, or phrase per line. Saving updates the list for subsequent local Whisper and Parakeet decodes, including imports and retranscription. Clear the field and save to disable the hints. The native decoder builds a token trie from the active model's vocabulary and adds a bounded boost to plausible matches. Whisper translation and Parakeet blank decisions follow their standard decoding paths. [Vocabulary implementation](../frontend/src-tauri/src/audio/hotwords/mod.rs)
+
 Local speech recognition is implemented through the Whisper and Parakeet providers under [audio/transcription/](../frontend/src-tauri/src/audio/transcription/). Whisper model discovery, downloads, loading, and cached context are managed by [whisper_engine.rs](../frontend/src-tauri/src/whisper_engine/whisper_engine.rs).
 
 Model directories and acceleration behavior depend on application configuration and the compiled backend. Use the current initialization and loading code as the source of truth rather than hardcoding storage paths or assuming runtime GPU fallback. See the [build instructions](BUILDING.md) and [GPU acceleration guide](GPU_ACCELERATION.md) for platform setup.

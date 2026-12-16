@@ -611,7 +611,9 @@ impl WhisperEngine {
             // let _suppressor = crate::whisper_engine::StderrSuppressor::new();
 
             let mut state = ctx.create_state()?;
-            state.full(params, &audio_data)?;
+            crate::audio::hotwords::whisper::transcribe(
+                ctx, &mut state, params, &audio_data, should_translate,
+            )?;
             let num_segments = state.full_n_segments();
 
             (num_segments, state)
@@ -699,7 +701,9 @@ impl WhisperEngine {
         params.set_single_segment(false);
 
         let mut state = ctx.create_state()?;
-        state.full(params, &audio_data)?;
+        crate::audio::hotwords::whisper::transcribe(
+            ctx, &mut state, params, &audio_data, should_translate,
+        )?;
         let num_segments = state.full_n_segments()?;
         let mut result = String::new();
 

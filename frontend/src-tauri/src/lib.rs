@@ -657,6 +657,8 @@ pub fn run() {
                 }
             });
 
+            audio::hotwords::load_on_startup(_app.handle());
+
             // Set models directory to use app_data_dir (unified storage location)
             whisper_engine::commands::set_models_directory(&_app.handle());
 
@@ -763,6 +765,8 @@ pub fn run() {
             analytics::commands::track_analytics_disabled,
             analytics::commands::track_analytics_transparency_viewed,
             whisper_engine::commands::whisper_init,
+            audio::hotwords::get_transcription_vocabulary,
+            audio::hotwords::set_transcription_vocabulary,
             whisper_engine::commands::whisper_get_available_models,
             whisper_engine::commands::whisper_load_model,
             whisper_engine::commands::whisper_get_current_model,

@@ -10,6 +10,8 @@ use regex::Regex;
 use std::fs;
 use std::path::Path;
 
+use crate::audio::hotwords::{parakeet_bias, TokenBias};
+
 pub type DecoderState = (Array3<f32>, Array3<f32>);
 
 const SUBSAMPLING_FACTOR: usize = 8;
@@ -325,12 +327,14 @@ impl ParakeetModel {
         let (features, features_lens) = self.preprocess(waveforms, waveforms_len)?;
         let (encoder_out, encoder_out_lens) =
             self.encode(&features.view(), &features_lens.view())?;
+        let vocabulary = parakeet_bias(&self.vocab, self.blank_idx);
 
         // Decode for each batch item
         let mut results = Vec::new();
         for (encodings, &encodings_len) in encoder_out.outer_iter().zip(encoder_out_lens.iter()) {
-            let (tokens, timestamps) =
-                self.decode_sequence(&encodings.view(), encodings_len as usize)?;
+            let (tokens, timestamps) = self.decode_sequence(
+                &encodings.view(), encodings_len as usize, vocabulary.as_ref(),
+            )?;
             let result = self.decode_tokens(tokens, timestamps);
             results.push(result);
         }
@@ -342,6 +346,7 @@ impl ParakeetModel {
         &mut self,
         encodings: &ArrayViewD<f32>, // [time_steps, 1024]
         encodings_len: usize,
+        vocabulary: Option<&TokenBias>,
     ) -> Result<(Vec<i32>, Vec<usize>), ParakeetError> {
         let mut prev_state = self.create_decoder_state()?;
         let mut tokens = Vec::new();
@@ -354,25 +359,28 @@ impl ParakeetModel {
             let encoder_step = encodings.slice(ndarray::s![t, ..]);
             // Convert to dynamic dimension to match decode_step parameter type
             let encoder_step_dyn = encoder_step.to_owned().into_dyn();
-            let (probs, new_state) =
+            let (mut probs, new_state) =
                 self.decode_step(&tokens, &prev_state, &encoder_step_dyn.view())?;
 
             // For TDT models, split output into vocab logits and duration logits
             // output[:vocab_size] = vocabulary logits
             // output[vocab_size:] = duration logits
-            let vocab_logits_slice = probs.as_slice().ok_or_else(|| {
+            let is_tdt = probs.len() > self.vocab_size;
+            let vocab_logits_slice = probs.as_slice_mut().ok_or_else(|| {
                 ParakeetError::Shape(ndarray::ShapeError::from_kind(
                     ndarray::ErrorKind::IncompatibleShape,
                 ))
             })?;
 
-            let is_tdt = probs.len() > self.vocab_size;
             let (vocab_logits, duration_logits) = if is_tdt {
-                let (v, d) = vocab_logits_slice.split_at(self.vocab_size);
+                let (v, d) = vocab_logits_slice.split_at_mut(self.vocab_size);
                 (v, Some(d))
             } else {
                 (vocab_logits_slice, None)
             };
+            if let Some(vocabulary) = vocabulary {
+                vocabulary.apply(vocab_logits, &tokens, true, self.blank_idx);
+            }
 
             // Get argmax token from vocabulary logits only
             let token = vocab_logits
