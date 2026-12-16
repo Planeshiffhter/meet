@@ -1,0 +1,26 @@
+{
+  "name": "Incident Review",
+  "description": "Engineering — impact, timeline, contributing factors, prevention.",
+  "sections": [
+    {
+      "title": "Impact",
+      "instruction": "Describe the affected services, users, duration and severity if known",
+      "format": "paragraph"
+    },
+    {
+      "title": "Timeline",
+      "instruction": "Order observations and mitigation steps using only stated times",
+      "format": "list"
+    },
+    {
+      "title": "Contributing factors",
+      "instruction": "Separate confirmed causes from hypotheses",
+      "format": "paragraph"
+    },
+    {
+      "title": "Prevention",
+      "instruction": "List agreed fixes, owners and due dates where stated",
+      "format": "list"
+    }
+  ]
+}

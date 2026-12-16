@@ -22,6 +22,12 @@ On Linux x64, use [the installer](scripts/install-linux.sh) for published Debian
 
 ## Key Features in Action
 
+### Meeting exports
+
+Open a saved meeting and select **Export** in the summary toolbar. Set an optional brand name, preparer, and accent color, then save an HTML or Markdown report. **Open for printing** opens the saved HTML in your browser so you can print it or save a PDF.
+
+Use **Subtitles** in the transcript toolbar to save the complete transcript as SRT or WebVTT. Select **Email** in the summary toolbar to edit a follow-up draft, copy it in full, or open it in your mail app. Meet prepares the draft locally and leaves sending to you.
+
 ### 🎯 Local Transcription
 
 Transcribe meetings entirely on your device using **Whisper** or **Parakeet** models. No cloud required.
@@ -43,6 +49,10 @@ Import existing audio files to generate transcripts, or enhance to re-transcribe
 ### 🤖 AI-Powered Summaries
 
 Generate meeting summaries with your choice of AI provider. **Ollama** (local) is recommended, with support for Claude, Groq, OpenRouter, and OpenAI.
+
+Choose a default summary template during setup or in **Settings → General**. Engineering, Customer Success, and Education each have two starter templates. You can override the default for a single meeting.
+
+Use **Template → Manage templates** in a meeting's summary toolbar to customize the sections and instructions for generation. You can share templates as JSON and import them on another device. [Summary template guide](frontend/src-tauri/templates/README.md)
 
 <p align="center">
     <img src="docs/summary.png" width="650" style="border-radius: 10px;" alt="Summary generation" />

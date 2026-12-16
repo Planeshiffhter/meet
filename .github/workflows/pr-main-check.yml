@@ -163,6 +163,8 @@ jobs:
         run: cargo check --locked -p meetily --lib
       - name: Run deterministic audio decoder unit tests
         run: cargo test --locked -p meetily --lib audio::decoder::tests -- --test-threads=1
+      - name: Run meeting export validation tests
+        run: cargo test --locked -p meetily --lib meeting_export::tests
 
   legacy-backend:
     name: Legacy Python backend smoke test

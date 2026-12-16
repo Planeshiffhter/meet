@@ -27,6 +27,7 @@ interface TranscriptPanelProps {
   // Retranscription props
   meetingId?: string;
   sourceSegmentId?: string | null;
+  meetingTitle?: string;
   meetingFolderPath?: string | null;
   onRefetchTranscripts?: () => Promise<void>;
 }
@@ -48,6 +49,7 @@ export function TranscriptPanel({
   onLoadMore,
   meetingId,
   sourceSegmentId,
+  meetingTitle,
   meetingFolderPath,
   onRefetchTranscripts,
 }: TranscriptPanelProps) {
@@ -75,6 +77,7 @@ export function TranscriptPanel({
           onCopyTranscript={onCopyTranscript}
           onOpenMeetingFolder={onOpenMeetingFolder}
           meetingId={meetingId}
+          meetingTitle={meetingTitle}
           meetingFolderPath={meetingFolderPath}
           onRefetchTranscripts={onRefetchTranscripts}
         />
