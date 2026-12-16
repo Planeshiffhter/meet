@@ -19,12 +19,16 @@ fn endpoint_url(endpoint: &str) -> Result<Url, String> {
     };
     if endpoint.len() > 4096
         || !endpoint.starts_with("https://")
-        || endpoint.chars().any(char::is_whitespace)
+        || endpoint
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
         || endpoint.contains('\\')
         || endpoint
             .strip_prefix("https://")
             .and_then(|rest| rest.split(['/', '?', '#']).next())
-            .map_or(true, |authority| authority.is_empty() || authority.contains('@'))
+            .map_or(true, |authority| {
+                authority.is_empty() || authority.contains('@')
+            })
     {
         return Err(invalid());
     }
@@ -52,10 +56,46 @@ fn validate_payload(payload: &SummaryWebhookPayload) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WebhookFormat {
+    Generic,
+    Slack,
+}
+
+fn slack_message(url: &Url, payload: &SummaryWebhookPayload) -> Result<serde_json::Value, String> {
+    let segments: Vec<_> = url.path().split('/').collect();
+    if !matches!(
+        url.host_str(),
+        Some("hooks.slack.com" | "hooks.slack-gov.com")
+    ) || url.port().is_some()
+        || url.query().is_some()
+        || segments.len() != 5
+        || segments[1] != "services"
+        || segments[2..].iter().any(|v| {
+            v.is_empty()
+                || !v
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        })
+    {
+        return Err("Enter a Slack incoming webhook URL.".into());
+    }
+    let text = format!("{}\n\n{}", payload.meeting_title, payload.summary_markdown);
+    if text.chars().count() > 3000 {
+        return Err("Shorten the Slack message to 3000 characters.".into());
+    }
+    Ok(serde_json::json!({
+        "text": text, "mrkdwn": false, "unfurl_links": false, "unfurl_media": false,
+        "blocks": [{"type":"section", "text":{"type":"plain_text","text":text,"emoji":false}}]
+    }))
+}
+
 #[tauri::command]
 pub async fn send_summary_webhook(
     endpoint: String,
     payload: SummaryWebhookPayload,
+    format: Option<WebhookFormat>,
 ) -> Result<u16, String> {
     let url = endpoint_url(&endpoint)?;
     validate_payload(&payload)?;
@@ -69,7 +109,14 @@ pub async fn send_summary_webhook(
         .map_err(|_| "Could not initialize webhook delivery.".to_string())?;
 
     // Do not log the endpoint, request, response body, or transport error.
-    let response = client.post(url).json(&payload).send().await.map_err(|_| {
+    let request = match format.unwrap_or(WebhookFormat::Generic) {
+        WebhookFormat::Generic => client.post(url).json(&payload),
+        WebhookFormat::Slack => {
+            let message = slack_message(&url, &payload)?;
+            client.post(url).json(&message)
+        }
+    };
+    let response = request.send().await.map_err(|_| {
         "Delivery could not be confirmed. Check your workflow before retrying.".to_string()
     })?;
     let status = response.status();
@@ -110,13 +157,41 @@ mod tests {
             summary_markdown: "# Decision\nProceed.".into(),
         };
         assert!(validate_payload(&payload).is_ok());
-        assert_eq!(serde_json::to_value(&payload).unwrap(), serde_json::json!({
-            "meetingTitle": "Planning",
-            "summaryMarkdown": "# Decision\nProceed."
-        }));
+        assert_eq!(
+            serde_json::to_value(&payload).unwrap(),
+            serde_json::json!({
+                "meetingTitle": "Planning",
+                "summaryMarkdown": "# Decision\nProceed."
+            })
+        );
         payload.summary_markdown = "🙂".repeat(MAX_MARKDOWN_BYTES / 4 + 1);
         assert!(validate_payload(&payload).is_err());
         payload.summary_markdown = "  ".into();
         assert!(validate_payload(&payload).is_err());
+    }
+
+    #[test]
+    fn slack_is_explicit_bounded_plain_text_for_incoming_webhooks_only() {
+        let mut payload = SummaryWebhookPayload {
+            meeting_title: "Review".into(),
+            summary_markdown: "<!channel> https://example.test".into(),
+        };
+        let url = endpoint_url("https://hooks.slack.com/services/T1/B2/secret").unwrap();
+        let msg = slack_message(&url, &payload).unwrap();
+        assert_eq!(msg["blocks"][0]["text"]["type"], "plain_text");
+        assert_eq!(msg["text"], "Review\n\n<!channel> https://example.test");
+        assert_eq!(msg["mrkdwn"], false);
+        assert_eq!(msg["unfurl_links"], false);
+        assert_eq!(msg["unfurl_media"], false);
+        for endpoint in [
+            "https://example.test/services/T1/B2/secret",
+            "https://hooks.slack.com:8443/services/T1/B2/secret",
+            "https://hooks.slack.com/api/test",
+            "https://hooks.slack.com/services/T1/B2/secret?x",
+        ] {
+            assert!(slack_message(&endpoint_url(endpoint).unwrap(), &payload).is_err());
+        }
+        payload.summary_markdown = "x".repeat(2993);
+        assert!(slack_message(&url, &payload).is_err());
     }
 }

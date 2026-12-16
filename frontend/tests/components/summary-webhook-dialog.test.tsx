@@ -77,3 +77,19 @@ test('keeps the preview on failure without showing transport details or retrying
   expect(invoke).toHaveBeenCalledTimes(1);
   expect(success).not.toHaveBeenCalled();
 });
+
+test('Slack requires explicit selection and clears the previous destination', async () => {
+  await openPreview();
+  act(() => urlInput().props.onChange(change('https://example.test/webhook')));
+  act(() => renderer.root.findByType('select').props.onChange(change('slack')));
+  expect(urlInput().props.value).toBe('');
+  act(() => urlInput().props.onChange(change('https://example.test/webhook')));
+  expect(sendButton().props.disabled).toBe(true);
+  const endpoint = 'https://hooks.slack.com/services/T1/B2/secret';
+  act(() => urlInput().props.onChange(change(endpoint)));
+  await act(async () => sendButton().props.onClick());
+  expect(invoke.mock.calls).toEqual([['send_summary_webhook', {
+    endpoint, format: 'slack',
+    payload: { meetingTitle: 'Planning', summaryMarkdown: 'Original summary' },
+  }]]);
+});

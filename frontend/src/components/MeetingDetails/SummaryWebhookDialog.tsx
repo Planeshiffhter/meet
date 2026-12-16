@@ -6,7 +6,7 @@ import { Webhook } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
-import { MAX_WEBHOOK_MARKDOWN_BYTES, webhookDestination } from '@/lib/summary-webhook';
+import { MAX_WEBHOOK_MARKDOWN_BYTES, slackDestination, webhookDestination } from '@/lib/summary-webhook';
 
 interface SummaryWebhookDialogProps {
   meetingTitle: string;
@@ -27,22 +27,25 @@ export function SummaryWebhookDialog({ meetingTitle, readMarkdown }: SummaryWebh
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [sending, setSending] = useState(false);
+  const [slack, setSlack] = useState(false);
   const [endpoint, setEndpoint] = useState('');
   const [title, setTitle] = useState('');
   const [markdown, setMarkdown] = useState('');
   const [error, setError] = useState<string | null>(null);
   const previewVersion = useRef(0);
   const sendInFlight = useRef(false);
-  const destination = webhookDestination(endpoint);
+  const destination = slack ? slackDestination(endpoint) : webhookDestination(endpoint);
   const encoder = new TextEncoder();
   const exceedsLimit = encoder.encode(markdown).byteLength > MAX_WEBHOOK_MARKDOWN_BYTES
-    || encoder.encode(title).byteLength > 4096;
+    || encoder.encode(title).byteLength > 4096
+    || (slack && Array.from(title).length + 2 + Array.from(markdown).length > 3000);
   const canSend = Boolean(destination && title.trim() && markdown.trim() && !exceedsLimit && !loading && !sending);
 
   async function changeOpen(next: boolean) {
     if (sendInFlight.current) return;
     const version = ++previewVersion.current;
     setError(null);
+    setSlack(false);
     setEndpoint('');
     setTitle(next ? meetingTitle : '');
     setMarkdown('');
@@ -72,6 +75,7 @@ export function SummaryWebhookDialog({ meetingTitle, readMarkdown }: SummaryWebh
       const status = await invoke<number>('send_summary_webhook', {
         endpoint: endpoint.trim(),
         payload: { meetingTitle: title, summaryMarkdown: markdown },
+        ...(slack ? { format: 'slack' } : {}),
       });
       sendInFlight.current = false;
       void changeOpen(false);
@@ -101,6 +105,19 @@ export function SummaryWebhookDialog({ meetingTitle, readMarkdown }: SummaryWebh
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-3">
+          <label className="grid gap-1 text-sm">
+            Delivery format
+            <select className="rounded border bg-background p-2" value={slack ? 'slack' : 'generic'}
+              disabled={sending} onChange={event => {
+                setSlack(event.currentTarget.value === 'slack');
+                setEndpoint('');
+                setError(null);
+              }}>
+              <option value="generic">Generic JSON</option>
+              <option value="slack">Slack incoming webhook</option>
+            </select>
+          </label>
+          {slack && <p className="text-sm">Slack receives the title and summary as plain text, up to 3,000 characters including two line breaks.</p>}
           <label htmlFor={endpointId} className="grid gap-1 text-sm">
             HTTPS webhook URL
             <input
@@ -110,7 +127,7 @@ export function SummaryWebhookDialog({ meetingTitle, readMarkdown }: SummaryWebh
             />
           </label>
           {destination && <p className="break-all text-sm">Send to: <strong>{destination}</strong></p>}
-          {endpoint.trim() && !destination && <p className="text-sm text-red-700">Enter a valid HTTPS webhook URL.</p>}
+          {endpoint.trim() && !destination && <p className="text-sm text-red-700">{slack ? 'Enter a Slack incoming webhook URL.' : 'Enter a valid HTTPS webhook URL.'}</p>}
           <label htmlFor={titleId} className="grid gap-1 text-sm">
             Meeting title
             <input id={titleId} className="rounded border p-2" value={title} disabled={sending || loading}

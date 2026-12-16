@@ -106,9 +106,11 @@ For more details, see the [Architecture documentation](docs/architecture.md).
 ### Send a summary to a workflow
 
 In a saved meeting’s Summary tab, choose **Webhook**, enter the workflow’s HTTPS URL,
-review or edit the title and Markdown, and select **Send summary**. Meet sends one JSON
+review or edit the title and Markdown, and select **Send summary**. The generic format sends one JSON
 POST with `meetingTitle` and `summaryMarkdown`. It does not attach the recording or
 transcript, store the URL, follow redirects, or retry automatically.
+See [workflow integrations](docs/workflow-integrations.md) for the Slack format
+and guidance on mapping the generic payload to Notion or a CRM.
 
 ## For Developers
 

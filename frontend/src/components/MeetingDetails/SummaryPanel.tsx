@@ -1,7 +1,7 @@
 "use client";
 
 import { SummaryWebhookDialog } from './SummaryWebhookDialog';
-import { fallbackWebhookMarkdown } from '@/lib/summary-webhook';
+import { webhookPreview } from '@/lib/summary-webhook';
 import { MeetingSummary, Summary, Transcript } from '@/types';
 import { BlockNoteSummaryView, BlockNoteSummaryViewRef } from '@/components/AISummary/BlockNoteSummaryView';
 import { EmptyStateSummary } from '@/components/EmptyStateSummary';
@@ -330,11 +330,9 @@ export function SummaryPanel({
           )}
           {hasSummary && !isSummaryLoading && (
             <SummaryWebhookDialog
-              meetingTitle={meetingTitle}
-              readMarkdown={async () => {
-                const markdown = await summaryRef.current?.getMarkdown();
-                return markdown?.trim() ? markdown : fallbackWebhookMarkdown(aiSummary);
-              }}
+              key={meeting.id}
+              meetingTitle={meetingTitle || meeting.title}
+              readMarkdown={() => webhookPreview(summaryRef.current, aiSummary)}
             />
           )}
         </div>
