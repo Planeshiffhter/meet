@@ -79,65 +79,133 @@ impl TranscriptsRepository {
         Ok(meeting_id)
     }
 
-    /// Searches for a query string within the transcripts.
-    /// It returns a list of matching transcripts with context.
+    /// Return bounded, literal transcript matches with stable source identifiers.
     pub async fn search_transcripts(
         pool: &SqlitePool,
         query: &str,
     ) -> Result<Vec<TranscriptSearchResult>, SqlxError> {
-        if query.trim().is_empty() {
+        let query = query.trim();
+        if query.is_empty() {
             return Ok(Vec::new());
         }
 
-        let search_query = format!("%{}%", query.to_lowercase());
-
-        let rows = sqlx::query_as::<_, (String, String, String, String)>(
-            "SELECT m.id, m.title, t.transcript, t.timestamp
-             FROM meetings m
-             JOIN transcripts t ON m.id = t.meeting_id
-             WHERE LOWER(t.transcript) LIKE ?",
+        let rows = sqlx::query_as::<_, (String, String, String, String, Option<f64>, String)>(
+            "WITH matches AS (
+                 SELECT m.id AS meeting_id, m.title, m.created_at, t.id AS segment_id,
+                        t.transcript, t.timestamp, t.audio_start_time,
+                        instr(lower(t.transcript), lower(?1)) AS match_position
+                 FROM meetings m JOIN transcripts t ON m.id = t.meeting_id
+             )
+             SELECT meeting_id, title, segment_id, timestamp, audio_start_time,
+                    CASE WHEN match_position > 101 THEN '…' ELSE '' END ||
+                    substr(transcript, max(1, match_position - 100),
+                           min(100, match_position - 1) + length(?1) + 100) ||
+                    CASE WHEN length(transcript) >= match_position + length(?1) + 100
+                         THEN '…' ELSE '' END AS context
+             FROM matches
+             WHERE match_position > 0
+             ORDER BY created_at DESC, meeting_id, audio_start_time IS NULL,
+                      audio_start_time, timestamp, segment_id
+             LIMIT 100",
         )
-        .bind(&search_query)
+        .bind(query)
         .fetch_all(pool)
         .await?;
 
-        let results = rows
+        Ok(rows
             .into_iter()
-            .map(|(id, title, transcript, timestamp)| {
-                let match_context = Self::get_match_context(&transcript, query);
+            .map(|(id, title, segment_id, timestamp, audio_start_time, match_context)| {
                 TranscriptSearchResult {
                     id,
                     title,
-                    match_context,
+                    segment_id,
                     timestamp,
+                    audio_start_time,
+                    match_context,
                 }
             })
-            .collect();
-
-        Ok(results)
+            .collect())
     }
 
-    /// Helper function to extract a snippet of text around the first match of a query.
-    fn get_match_context(transcript: &str, query: &str) -> String {
-        let transcript_lower = transcript.to_lowercase();
-        let query_lower = query.to_lowercase();
+    /// Resolve one source segment without walking the meeting's transcript pages.
+    pub async fn get_transcript_source(
+        pool: &SqlitePool,
+        meeting_id: &str,
+        segment_id: &str,
+    ) -> Result<Option<crate::database::models::Transcript>, SqlxError> {
+        sqlx::query_as(
+            "SELECT * FROM transcripts WHERE meeting_id = ? AND id = ?",
+        )
+        .bind(meeting_id)
+        .bind(segment_id)
+        .fetch_optional(pool)
+        .await
+    }
+}
 
-        match transcript_lower.find(&query_lower) {
-            Some(match_index) => {
-                let start_index = match_index.saturating_sub(100);
-                let end_index = (match_index + query.len() + 100).min(transcript.len());
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-                let mut context = String::new();
-                if start_index > 0 {
-                    context.push_str("...");
-                }
-                context.push_str(&transcript[start_index..end_index]);
-                if end_index < transcript.len() {
-                    context.push_str("...");
-                }
-                context
-            }
-            None => transcript.chars().take(200).collect(), // Fallback to the start of the transcript
+    #[tokio::test]
+    async fn search_returns_literal_unicode_safe_snippets_and_resolvable_sources() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        for (id, created_at) in [("older", "2025-01-01"), ("newer", "2025-01-02")] {
+            sqlx::query("INSERT INTO meetings (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)")
+                .bind(id)
+                .bind(id)
+                .bind(created_at)
+                .bind(created_at)
+                .execute(&pool)
+                .await
+                .unwrap();
         }
+        let long_text = format!("{} 50%_DONE {}", "🙂".repeat(140), "界".repeat(140));
+        for (id, meeting, excerpt, start) in [
+            ("s1", "older", "say 50%_done", None),
+            ("s2", "newer", long_text.as_str(), Some(125.5)),
+            ("s3", "newer", "say 50xxdone", Some(12.0)),
+        ] {
+            sqlx::query(
+                "INSERT INTO transcripts (id, meeting_id, transcript, timestamp, audio_start_time)
+                 VALUES (?, ?, ?, '2025-01-01T00:00:00Z', ?)",
+            )
+            .bind(id)
+            .bind(meeting)
+            .bind(excerpt)
+            .bind(start)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let matches = TranscriptsRepository::search_transcripts(&pool, " 50%_done ")
+            .await
+            .unwrap();
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[0].id, "newer");
+        assert_eq!(matches[0].segment_id, "s2");
+        assert_eq!(matches[0].audio_start_time, Some(125.5));
+        assert!(matches[0].match_context.contains("50%_DONE"));
+        assert!(matches[0].match_context.starts_with('…'));
+        assert!(matches[0].match_context.ends_with('…'));
+        assert_eq!(matches[1].audio_start_time, None);
+        assert_eq!(
+            TranscriptsRepository::get_transcript_source(&pool, "newer", "s2")
+                .await
+                .unwrap()
+                .unwrap()
+                .transcript,
+            long_text
+        );
+        assert!(TranscriptsRepository::get_transcript_source(&pool, "older", "s2")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(TranscriptsRepository::search_transcripts(&pool, "   ")
+            .await
+            .unwrap()
+            .is_empty());
     }
 }

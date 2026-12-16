@@ -38,6 +38,7 @@ pub(crate) use perf_trace;
 // Declare audio module
 pub mod analytics;
 pub mod api;
+mod ask_meetings;
 pub mod audio;
 pub mod config;
 pub mod console_utils;
@@ -841,6 +842,8 @@ pub fn run() {
             groq::groq::get_groq_models,
             api::api_get_meetings,
             api::api_search_transcripts,
+            api::api_get_transcript_source,
+            ask_meetings::ask_meetings,
             api::api_get_profile,
             api::api_save_profile,
             api::api_update_profile,
