@@ -165,6 +165,11 @@ jobs:
         run: cargo test --locked -p meetily --lib audio::decoder::tests -- --test-threads=1
       - name: Run semantic turn detection tests
         run: cargo test --locked -p meetily --lib audio::turn_detection:: -- --test-threads=1
+      - name: Run meeting export validation tests
+        run: cargo test --locked -p meetily --lib meeting_export::tests
+
+      - name: Run summary webhook unit tests
+        run: cargo test --locked -p meetily --lib summary_webhook::tests
 
   legacy-backend:
     name: Legacy Python backend smoke test
