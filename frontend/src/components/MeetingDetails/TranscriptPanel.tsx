@@ -92,7 +92,6 @@ export function TranscriptPanel({
           <VoiceprintMatchDialog
             key={meetingId}
             meetingId={meetingId}
-            segments={convertedSegments}
             suggestionCount={labels?.size ?? 0}
             onSuggestions={updateSuggestions}
           />

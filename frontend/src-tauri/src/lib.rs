@@ -750,6 +750,7 @@ pub fn run() {
             voiceprints::list_voiceprints,
             voiceprints::enroll_voiceprint,
             voiceprints::delete_voiceprint,
+            voiceprints::voiceprint_segment_ids,
             voiceprints::match_voiceprints,
             meeting_export::save_meeting_export,
             meeting_export::open_meeting_follow_up,

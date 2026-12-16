@@ -114,7 +114,13 @@ pub(super) fn open(sealed: &[u8], passphrase: &str) -> Result<Vec<Profile>, Stri
         || profiles.iter().any(|profile| {
             profile.embedding.len() != EMBEDDING_LEN
                 || profile.embedding.iter().any(|value| !value.is_finite())
-                || profile.consent_version != CONSENT_VERSION
+                || validate_consent(
+                    &profile.name,
+                    &profile.signature,
+                    profile.consent_version,
+                    true,
+                )
+                .is_err()
         })
     {
         return Err(UNLOCK_ERROR.into());
@@ -123,7 +129,9 @@ pub(super) fn open(sealed: &[u8], passphrase: &str) -> Result<Vec<Profile>, Stri
 }
 
 pub(super) fn best_match<'a>(profiles: &'a [Profile], embedding: &[f32]) -> Option<&'a Profile> {
-    const MIN_SIMILARITY: f32 = 0.75;
+    // Prefer leaving an excerpt unnamed, even when there is only one candidate.
+    // A different synthetic voice scored 0.794 in the pinned model test.
+    const MIN_SIMILARITY: f32 = 0.85;
     const MIN_MARGIN: f32 = 0.08;
     let mut best = None;
     let mut winner = -1.0;
@@ -179,6 +187,17 @@ mod tests {
     }
 
     #[test]
+    fn encrypted_profiles_still_require_a_signed_current_consent() {
+        let passphrase = "synthetic test passphrase";
+        let mut profiles = [profile("Speaker", vec![0.0625; EMBEDDING_LEN])];
+        profiles[0].signature.clear();
+        assert!(open(&seal(&profiles, passphrase).unwrap(), passphrase).is_err());
+        profiles[0].signature = "Signer".into();
+        profiles[0].consent_version = 0;
+        assert!(open(&seal(&profiles, passphrase).unwrap(), passphrase).is_err());
+    }
+
+    #[test]
     fn rejects_unsigned_and_stale_consent_and_ambiguous_voiceprints() {
         assert!(validate_consent("Speaker", "", CONSENT_VERSION, true).is_err());
         assert!(validate_consent("Speaker", "Signer", 0, true).is_err());
@@ -191,6 +210,13 @@ mod tests {
             .collect();
         assert_eq!(best_match(&registered, &known).unwrap().id, "A");
         assert!(best_match(&registered, &unknown).is_none());
+        // The absence of a competing profile must not make a weak match acceptable.
+        let similar: Vec<_> = known
+            .iter()
+            .zip(&unknown)
+            .map(|(a, b)| 0.8 * a + 0.6 * b)
+            .collect();
+        assert!(best_match(&registered, &similar).is_none());
         registered.push(profile("B", known.clone()));
         assert!(best_match(&registered, &known).is_none());
     }

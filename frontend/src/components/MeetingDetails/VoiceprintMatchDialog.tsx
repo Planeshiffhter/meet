@@ -2,21 +2,19 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { VOICEPRINTS_CHANGED, type VoiceprintStatus, type VoiceprintMatchBatch } from '@/lib/voiceprints';
-import type { TranscriptSegmentData } from '@/types';
 
 interface VoiceprintMatchDialogProps {
   meetingId: string;
-  segments: TranscriptSegmentData[];
   suggestionCount: number;
   onSuggestions: (suggestions: Map<string, string>) => void;
 }
 
-export function VoiceprintMatchDialog({ meetingId, segments, suggestionCount, onSuggestions }: VoiceprintMatchDialogProps) {
+export function VoiceprintMatchDialog({ meetingId, suggestionCount, onSuggestions }: VoiceprintMatchDialogProps) {
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<VoiceprintStatus>();
   const [passphrase, setPassphrase] = useState('');
@@ -25,9 +23,7 @@ export function VoiceprintMatchDialog({ meetingId, segments, suggestionCount, on
   const [result, setResult] = useState('');
   const [processed, setProcessed] = useState<number>();
   const request = useRef(0);
-  const ids = useMemo(() => segments.flatMap(segment => (
-    segment.endTime != null && segment.endTime - segment.timestamp >= 2 ? [segment.id] : []
-  )), [segments]);
+  const [total, setTotal] = useState<number>();
 
   useEffect(() => {
     let active = true;
@@ -70,17 +66,22 @@ export function VoiceprintMatchDialog({ meetingId, segments, suggestionCount, on
 
   async function match(event: FormEvent) {
     event.preventDefault();
-    if (!status?.modelInstalled || !confirmed || ids.length === 0 || processed !== undefined) return;
+    if (!status?.enabled || !status.modelInstalled || !confirmed || processed !== undefined) return;
     const current = ++request.current;
     const password = passphrase;
     setPassphrase('');
     setError('');
     setResult('');
+    setTotal(undefined);
     setProcessed(0);
     onSuggestions(new Map());
     const suggestions = new Map<string, string>();
     let analyzed = 0;
     try {
+      const ids = await invoke<string[]>('voiceprint_segment_ids', { meetingId, confirmed });
+      if (request.current !== current) return;
+      if (!ids.length) throw new Error('This meeting has no timestamped segments at least two seconds long.');
+      setTotal(ids.length);
       for (let start = 0; start < ids.length; start += status.batchSize) {
         const segmentIds = ids.slice(start, start + status.batchSize);
         const batch = await invoke<VoiceprintMatchBatch>('match_voiceprints', {
@@ -93,7 +94,7 @@ export function VoiceprintMatchDialog({ meetingId, segments, suggestionCount, on
       }
       onSuggestions(suggestions);
       setResult(analyzed === 0
-        ? 'No usable speech was found in the loaded excerpts.'
+        ? 'No usable speech was found in the meeting excerpts.'
         : `Suggested names for ${suggestions.size} of ${analyzed} analyzed segments.`);
       changeOpen(false);
     } catch (reason) {
@@ -105,7 +106,7 @@ export function VoiceprintMatchDialog({ meetingId, segments, suggestionCount, on
 
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2">
-      <Button size="sm" variant="outline" onClick={() => changeOpen(true)} disabled={ids.length === 0}>Match enrolled speakers</Button>
+      <Button size="sm" variant="outline" onClick={() => changeOpen(true)}>Match enrolled speakers</Button>
       {result && <p role="status" className="text-xs text-gray-600">{result}</p>}
       {suggestionCount > 0 && (
         <Button size="sm" variant="ghost" onClick={() => { onSuggestions(new Map()); setResult(''); }}>Clear suggestions</Button>
@@ -115,7 +116,7 @@ export function VoiceprintMatchDialog({ meetingId, segments, suggestionCount, on
           <DialogHeader>
             <DialogTitle>Match Enrolled Speakers</DialogTitle>
             <DialogDescription>
-              Analyze {ids.length} loaded transcript {ids.length === 1 ? 'excerpt' : 'excerpts'} on this device. Suggested names appear in this view until you clear them or leave the meeting.
+              Analyze excerpts from all timestamped segments of at least two seconds in this meeting on this device. Suggested names appear in this view until you clear them or leave the meeting.
             </DialogDescription>
           </DialogHeader>
           {!status && !error && <p role="status" className="text-sm text-gray-600">Checking voice profile settings…</p>}
@@ -133,7 +134,7 @@ export function VoiceprintMatchDialog({ meetingId, segments, suggestionCount, on
                 <input type="checkbox" required className="mt-1" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} disabled={processed !== undefined} />
                 <span>I have permission to match voices in this recording.</span>
               </label>
-              {processed !== undefined && <p role="status" className="text-sm text-gray-600">Checked {processed} of {ids.length} excerpts…</p>}
+              {processed !== undefined && <p role="status" className="text-sm text-gray-600">{total === undefined ? 'Finding excerpts…' : `Checked ${processed} of ${total} excerpts…`}</p>}
               <DialogFooter>
                 <Button variant="outline" type="button" onClick={() => changeOpen(false)}>Cancel</Button>
                 <Button type="submit" disabled={processed !== undefined || !confirmed}>Suggest speaker names</Button>

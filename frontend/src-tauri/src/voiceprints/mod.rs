@@ -352,6 +352,40 @@ async fn segment_excerpt(
         .and_then(|(start, end)| media::excerpt(start, end)))
 }
 
+// Use saved timings across the meeting, independent of the visible transcript page.
+// Only IDs cross the IPC boundary. Each batch rechecks membership before decoding.
+async fn eligible_ids(pool: &SqlitePool, meeting_id: &str) -> Result<Vec<String>, String> {
+    sqlx::query_scalar(
+        "SELECT id FROM transcripts WHERE meeting_id = ? AND audio_start_time >= 0
+         AND audio_end_time - audio_start_time >= ? ORDER BY audio_start_time, id",
+    )
+    .bind(meeting_id)
+    .bind(model::MIN_SECONDS)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| "Could not read the saved transcript segments.".into())
+}
+
+fn require_permission(confirmed: bool) -> Result<(), String> {
+    if confirmed {
+        Ok(())
+    } else {
+        Err("Confirm that you have permission to match speakers in this recording.".into())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn voiceprint_segment_ids(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    confirmed: bool,
+) -> Result<Vec<String>, String> {
+    require_permission(confirmed)?;
+    let pool = state.db_manager.pool();
+    read_vault(pool).await?.ok_or(VAULT_DISABLED)?;
+    eligible_ids(pool, &meeting_id).await
+}
+
 #[tauri::command]
 pub(crate) async fn match_voiceprints<R: Runtime>(
     app: AppHandle<R>,
@@ -362,9 +396,7 @@ pub(crate) async fn match_voiceprints<R: Runtime>(
     confirmed: bool,
 ) -> Result<MatchBatch, String> {
     let passphrase = Zeroizing::new(passphrase);
-    if !confirmed {
-        return Err("Confirm that you have permission to match speakers in this recording.".into());
-    }
+    require_permission(confirmed)?;
     if segment_ids.is_empty() || segment_ids.len() > BATCH_SIZE {
         return Err("Select a supported batch of transcript segments.".into());
     }
@@ -447,6 +479,13 @@ mod tests {
         );
         assert_eq!(segment_excerpt(&pool, "a", "untimed").await.unwrap(), None);
         assert!(segment_excerpt(&pool, "b", "sample").await.is_err());
+        sqlx::query("INSERT INTO transcripts (id, meeting_id, transcript, timestamp, audio_start_time, audio_end_time) VALUES
+            ('late', 'a', '', '', 3600, 3602), ('short', 'a', '', '', 1, 2),
+            ('negative', 'a', '', '', -1, 5), ('other', 'b', '', '', 1, 6)")
+            .execute(&pool).await.unwrap();
+        assert_eq!(eligible_ids(&pool, "a").await.unwrap(), ["sample", "late"]);
+        assert_eq!(eligible_ids(&pool, "b").await.unwrap(), ["other"]);
+        assert!(require_permission(false).is_err());
     }
 
     #[tokio::test]
