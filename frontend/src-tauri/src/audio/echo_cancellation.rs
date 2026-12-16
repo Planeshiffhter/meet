@@ -1,7 +1,7 @@
 use sonora::{config::EchoCanceller, AudioProcessing, Config, StreamConfig};
 
 pub(super) const SAMPLE_RATE: u32 = 48_000;
-const FRAME_SAMPLES: usize = SAMPLE_RATE as usize / 100;
+pub(super) const FRAME_SAMPLES: usize = SAMPLE_RATE as usize / 100;
 // Keep processing ring-out after playback stops. A newly padded or silent
 // reference should not otherwise change the microphone-only signal.
 const RENDER_TAIL_FRAMES: u8 = 30;
@@ -10,6 +10,7 @@ const RENDER_TAIL_FRAMES: u8 = 30;
 /// render reference, and only the microphone stream is modified.
 pub(super) struct RecordingEchoCanceller {
     processor: AudioProcessing,
+    clock: super::echo_drift::RenderClock,
     render_output: [f32; FRAME_SAMPLES],
     mic_output: [f32; FRAME_SAMPLES],
     render_tail: u8,
@@ -28,6 +29,7 @@ impl RecordingEchoCanceller {
             .build();
         Self {
             processor,
+            clock: super::echo_drift::RenderClock::new(),
             render_output: [0.0; FRAME_SAMPLES],
             mic_output: [0.0; FRAME_SAMPLES],
             render_tail: 0,
@@ -48,8 +50,10 @@ impl RecordingEchoCanceller {
             if render.iter().any(|&sample| sample != 0.0) {
                 self.render_tail = RENDER_TAIL_FRAMES;
             }
+            let mut reference = [0.0; FRAME_SAMPLES];
+            self.clock.align(mic, render, &mut reference);
             self.processor
-                .process_render_f32(&[render], &mut [&mut self.render_output])?;
+                .process_render_f32(&[&reference], &mut [&mut self.render_output])?;
             self.processor
                 .process_capture_f32(&[mic], &mut [&mut self.mic_output])?;
             if self.render_tail > 0 && mic.iter().any(|&sample| sample != 0.0) {
@@ -156,5 +160,37 @@ mod tests {
             voice_gain > 0.50,
             "double-talk attenuated near-end voice to {voice_gain:.2}"
         );
+    }
+
+    #[test]
+    fn follows_independent_render_clock() {
+        for ppm in [100.0, -100.0] {
+            let n = 12 * SAMPLE_RATE as usize;
+            let render = shaped_noise(10, n);
+            let mut mic = Vec::with_capacity(n);
+            for i in 0..n {
+                // A 100 ppm mismatch adds almost 58 samples over this recording.
+                let pos = i as f64 * (1.0 - ppm / 1_000_000.0) - 2213.0;
+                let k = pos.max(0.0) as usize;
+                let fractional = pos.fract() as f32;
+                mic.push(if pos < 0.0 {
+                    0.0
+                } else {
+                    0.55 * (render[k] + (render[k + 1] - render[k]) * fractional)
+                });
+            }
+            let power = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>();
+            let input = power(&mic[n / 2..]);
+            let mut processor = RecordingEchoCanceller::new();
+            for (near, far) in mic
+                .chunks_mut(60 * FRAME_SAMPLES)
+                .zip(render.chunks(60 * FRAME_SAMPLES))
+            {
+                processor.process_window(near, far).unwrap();
+            }
+            let erle = 10.0 * (input / power(&mic[n / 2..])).log10();
+            eprintln!("{ppm} ppm synthetic ERLE {erle:.1} dB");
+            assert!(erle >= 28.0);
+        }
     }
 }
