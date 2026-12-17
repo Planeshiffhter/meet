@@ -23,59 +23,48 @@ env:
   NEXT_TELEMETRY_DISABLED: "1"
 
 jobs:
-  validation-check:
-    name: Validation Check
+  security:
+    name: Workflow, security and regression checks
     runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install PyYAML==6.0.3
+      - name: Check actions, secrets and dependency advisories
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash .github/quality/tools.sh "$RUNNER_TEMP"
+          "$RUNNER_TEMP/actionlint" -shellcheck='' -pyflakes='' .github/workflows/*.yml
+          "$RUNNER_TEMP/gitleaks" git --redact --log-opts="$BASE..HEAD" .
+          python .github/quality/advisories.py "$BASE"
+      - name: Exercise policy failures and populated database upgrade
+        run: python -m unittest discover -s .github/quality -p 'test_*.py' -v
+
+  portability:
+    name: Native build flag checks (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Get version from tauri.conf.json
-        id: get-version
-        run: |
-          VERSION=$(grep -o '"version": "[^"]*"' frontend/src-tauri/tauri.conf.json | cut -d'"' -f4)
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Version: $VERSION"
-
-      - name: Check current branch
-        run: |
-          CURRENT_BRANCH="${{ github.ref_name }}"
-          echo "Current branch: $CURRENT_BRANCH"
-
-          if [[ "$CURRENT_BRANCH" == "main" ]]; then
-            echo "On main branch - ready for release"
-          elif [[ "$CURRENT_BRANCH" == "devtest" ]]; then
-            echo "On devtest branch - ready for testing"
-          else
-            echo "On feature branch: $CURRENT_BRANCH"
-          fi
-
-      - name: Validate version format
-        run: |
-          VERSION="${{ steps.get-version.outputs.version }}"
-
-          # Check if version matches semantic versioning pattern
-          if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Version format is valid: $VERSION"
-          else
-            echo "Warning: Version '$VERSION' may not be in standard semver format"
-            echo "Expected format: X.Y.Z (e.g., 1.0.0)"
-          fi
-
-      - name: Generate validation summary
-        run: |
-          echo "## Validation Check Summary" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**Version:** ${{ steps.get-version.outputs.version }}" >> $GITHUB_STEP_SUMMARY
-          echo "**Branch:** ${{ github.ref_name }}" >> $GITHUB_STEP_SUMMARY
-          echo "**Commit:** ${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "### Next Steps" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "1. Run **Build and Test - DevTest** for unsigned builds" >> $GITHUB_STEP_SUMMARY
-          echo "2. Run **Build and Test** for signed builds on all platforms" >> $GITHUB_STEP_SUMMARY
-          echo "3. Run **Release** to create a production release" >> $GITHUB_STEP_SUMMARY
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20.20.0'
+      - run: node --test .github/verify-portable-ggml.test.cjs
 
   frontend:
     name: Frontend build and tests
@@ -85,42 +74,53 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c # 1.99.1
+        with:
+          toolchain: '1.99.1'
+          components: rustfmt
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 9.15.9
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20.20.0'
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: '1.3.14'
       - name: Install locked frontend dependencies
         run: pnpm install --frozen-lockfile
       - name: Check TypeScript
         run: pnpm exec tsc --noEmit
-      - name: Run frontend tests
-        shell: bash
-        run: |
-          # Bun's module mocks persist across files in the same process.
-          git ls-files -z -- 'tests/*.test.ts' 'tests/*.test.tsx' 'tests/*.test.js' |
-          while IFS= read -r -d '' file; do
-            bun test "./$file"
-          done
-      - name: Run standalone onboarding model assertions
-        run: node tests/lib/onboarding-summary-model.test.mjs
+      - name: Check versions, lint, formatting and feature evidence in code
+        working-directory: .
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
+        run: python3 .github/quality/check.py "$BASE"
+      - name: Run isolated tests with per-module coverage floors
+        working-directory: .
+        env:
+          NO_COLOR: '1'
+        run: python3 .github/quality/frontend.py
       - name: Build production frontend
         run: pnpm run build
-      - name: Test native portability verifier
-        working-directory: .
-        run: node --test .github/verify-portable-ggml.test.cjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-ui
+          path: frontend/out
+          retention-days: 1
+          if-no-files-found: error
 
   native:
-    name: Rust CPU check and unit tests
+    name: Native tests and Tauri end to end
+    needs: frontend
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     env:
       # bindgen 0.69 in whisper-rs-sys emits opaque structs with libclang 22.
       CLANG_PATH: /usr/bin/clang-21
@@ -130,12 +130,17 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c # 1.99.1
+        with:
+          toolchain: '1.99.1'
+          components: clippy
       - name: Install native Linux build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg build-essential cmake ninja-build pkg-config clang-21 libclang-21-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libasound2-dev libpulse-dev libopenblas-dev libx11-dev libxtst-dev libxrandr-dev libssl-dev
+          sudo apt-get install -y xvfb xauth dbus-x11 openssl ffmpeg build-essential cmake ninja-build pkg-config clang-21 libclang-21-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libasound2-dev libpulse-dev libopenblas-dev libx11-dev libxtst-dev libxrandr-dev libssl-dev
       - name: Install pinned ONNX Runtime for ort-sys
         shell: bash
         run: |
@@ -150,7 +155,7 @@ jobs:
           ort_lib="$RUNNER_TEMP/${archive%.tgz}/lib"
           printf 'ORT_LIB_LOCATION=%s\nLD_LIBRARY_PATH=%s\n' "$ort_lib" \
             "$ort_lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
-      - uses: swatinem/rust-cache@v2
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: clang-21
           workspaces: '. -> target'
@@ -159,15 +164,18 @@ jobs:
           cargo build --locked -p llama-helper
           mkdir -p frontend/src-tauri/binaries
           cp target/debug/llama-helper frontend/src-tauri/binaries/llama-helper-x86_64-unknown-linux-gnu
-      - name: Check native application
-        run: cargo check --locked -p meetily --lib
-      - name: Run deterministic audio decoder unit tests
-        run: cargo test --locked -p meetily --lib audio::decoder::tests -- --test-threads=1
-      - name: Run meeting export validation tests
-        run: cargo test --locked -p meetily --lib meeting_export::tests
-
-      - name: Run summary webhook unit tests
-        run: cargo test --locked -p meetily --lib summary_webhook::tests
+      - name: Run Clippy correctness checks on application, helper and tests
+        run: cargo clippy --locked --workspace --all-targets --no-deps -- -D clippy::correctness
+      - name: Run full native suites and stress concurrency
+        run: python3 .github/quality/native.py
+      - name: Build desktop binary
+        run: cargo build --locked -p meetily --bin meetily
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: desktop-ui
+          path: frontend/out
+      - name: Exercise built UI, Tauri IPC, SQLite and loopback HTTPS
+        run: xvfb-run -a dbus-run-session -- python3 .github/quality/desktop.py
 
   legacy-backend:
     name: Legacy Python backend smoke test
@@ -176,8 +184,10 @@ jobs:
     env:
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.11'
           cache: pip
@@ -199,3 +209,23 @@ jobs:
               assert payload == [], payload
               print('Empty database initializes and GET /get-meetings returns an empty list.')
           PY
+
+  required:
+    name: Meet quality gate
+    runs-on: ubuntu-latest
+    needs: [security, frontend, native, portability, legacy-backend]
+    if: always()
+    timeout-minutes: 5
+    steps:
+      - name: Reject missing, skipped, cancelled or failed jobs
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PYTHON'
+          import os, json
+          results = {name: job["result"] for name, job in json.loads(os.environ["RESULTS"]).items()}
+          expected = {"security", "frontend", "native", "portability", "legacy-backend"}
+          print(results)
+          if results != dict.fromkeys(expected, "success"):
+              raise SystemExit("All five job groups are mandatory")
+          PYTHON

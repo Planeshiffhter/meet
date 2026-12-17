@@ -164,21 +164,11 @@ This document provides a quick overview of all available CI/CD workflows in this
 
 ---
 
-### 8. **pr-main-check.yml** - Validation Check
-**Purpose:** Quick validation of version and configuration
+### 8. Core CI and trusted policy
 
-**Key Features:**
-- No builds triggered
-- Validates version format
-- Shows current branch info
-- Provides next steps guidance
+`pr-main-check.yml` runs on PRs to main, pushes to main and manual dispatch. The **Meet quality gate** aggregates all mandatory checks. The independent `integrity.yml` reads the base branch policy, PR evidence, changed lines and approvals. It reports **Meet verification integrity** on the proposed commit. A maintainer should rerun that workflow after independent review of a protected change. It must never execute PR code.
 
-**Triggers:**
-- Manual dispatch only
-
-**Use When:**
-- Quick configuration check
-- Before running full builds
+See the [guide](../../docs/verification.md) for local reproduction, the [audit](../../docs/quality-audit.md) for scope and gaps, and [the ruleset](../quality/main-ruleset.json) for required status names. Release publication is manual on main.
 
 ---
 

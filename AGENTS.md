@@ -2,6 +2,12 @@
 
 These instructions apply to AI coding agents working in this repository.
 
+## Mandatory feature implementation and testing
+
+Every contributor and AI agent must follow the [Mandatory Feature Implementation, Testing & Verification Guide](docs/verification.md) and [pinned issue #12](https://github.com/Planeshiffhter/meet/issues/12). Map every requirement to the real entry point, implementation, evidence and observed outcome. Reproduce defects before fixing them. Include unit, integration, end-to-end, negative and regression tests, review security and resource bounds, and run the applicable platform, migration, concurrency, dependency and model checks. Follow the guide's exact local commands and complete the [PR checklist](.github/pull_request_template.md).
+
+Keep incomplete or unverified work in draft. Never lower coverage, hide errors, remove protection or replace assertions to get a passing build. Record blocked checks and review the actual acceptance path even when CI is green. Changes to the policy or existing tests require independent review of the current commit. Keep this section, the guide, the issue and the checklist consistent. See [the audit](docs/quality-audit.md) for concrete failures and limits.
+
 ## Project Overview
 
 - Meet is a desktop application for recording meetings, transcribing audio, and generating summaries.
