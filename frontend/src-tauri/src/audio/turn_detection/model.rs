@@ -3,7 +3,7 @@ use ort::{
     session::{builder::GraphOptimizationLevel, Session},
     value::Tensor,
 };
-use realfft::{num_complex::Complex32, RealFftPlanner, RealToComplex};
+use realfft::{num_complex::Complex64, RealFftPlanner, RealToComplex};
 use sha2::{Digest, Sha256};
 use std::{io::Read, path::Path, sync::Arc, time::Duration};
 use tokio::io::AsyncWriteExt;
@@ -17,6 +17,7 @@ pub(super) const SAMPLE_RATE: usize = 16_000;
 pub(super) const CONTEXT_SAMPLES: usize = 8 * SAMPLE_RATE;
 const FFT_SIZE: usize = 400;
 const HOP: usize = 160;
+pub(super) const QUIET: f32 = 0.001; // -60 dBFS
 const MEL_BINS: usize = 80;
 const FRAMES: usize = CONTEXT_SAMPLES / HOP;
 
@@ -73,7 +74,7 @@ impl SmartTurn {
         crate::ensure_onnx_runtime_available()?;
         let bytes = read_model(path)?;
         let session = Session::builder()?
-            .with_intra_threads(1)?
+            .with_intra_threads(std::thread::available_parallelism().map_or(1, |n| n.get().min(2)))?
             .with_optimization_level(GraphOptimizationLevel::Level3)?
             .commit_from_memory(&bytes)?;
         Ok(Self {
@@ -83,7 +84,7 @@ impl SmartTurn {
     }
 
     pub(super) fn probability(&mut self, history: &[f32]) -> Result<f32> {
-        let mels = self.features.compute(history)?;
+        let mels = self.features.compute(scoring_context(history))?;
         let tensor = Tensor::from_array(([1, MEL_BINS, FRAMES], mels.into_boxed_slice()))?;
         let output = self.session.run(ort::inputs!["input_features" => tensor])?;
         let (_, probabilities) = output[0].try_extract_tensor::<f32>()?;
@@ -95,28 +96,60 @@ impl SmartTurn {
     }
 }
 
+// Silero may keep a turn open across several sentences. Use the latest
+// phrase for prosody without changing the actual turn span or PCM cursor.
+// Only split on sustained, nearly digital silence. A fan or background
+// noise must not cause the input to be chopped into fragments.
+fn scoring_context(samples: &[f32]) -> &[f32] {
+    const PAUSE: usize = SAMPLE_RATE * 300 / 1000;
+    const PRE_ROLL: usize = SAMPLE_RATE * 120 / 1000;
+    let samples = &samples[samples.len().saturating_sub(CONTEXT_SAMPLES)..];
+    let Some(last) = samples.iter().rposition(|v| v.abs() > QUIET) else {
+        return samples;
+    };
+    // Keep a full log-mel hop after the signal. Additional silence varies
+    // with capture buffering and can drive the model toward either extreme.
+    let end = (last + 1 + HOP).min(samples.len());
+    let mut quiet = 0;
+    for i in (0..last).rev() {
+        if samples[i].abs() > QUIET {
+            quiet = 0;
+        } else {
+            quiet += 1;
+            if quiet == PAUSE {
+                let onset = i + PAUSE;
+                if last + 1 - onset >= PRE_ROLL {
+                    return &samples[onset - PRE_ROLL..end];
+                }
+                break;
+            }
+        }
+    }
+    &samples[..end]
+}
+
 // Smart Turn v3.2 uses the Whisper 80-bin Slaney log-mel representation.
 // Its input is the most recent eight seconds, left padded for short turns.
 struct WhisperFeatures {
-    fft: Arc<dyn RealToComplex<f32>>,
+    fft: Arc<dyn RealToComplex<f64>>,
     pcm: Vec<f32>,
-    input: Vec<f32>,
-    spectrum: Vec<Complex32>,
-    scratch: Vec<Complex32>,
-    window: [f32; FFT_SIZE],
-    filters: [Vec<(usize, f32)>; MEL_BINS],
+    input: Vec<f64>,
+    spectrum: Vec<Complex64>,
+    scratch: Vec<Complex64>,
+    window: [f64; FFT_SIZE],
+    filters: [Vec<(usize, f64)>; MEL_BINS],
 }
 
 impl WhisperFeatures {
     fn new() -> Self {
-        let fft = RealFftPlanner::<f32>::new().plan_fft_forward(FFT_SIZE);
+        let fft = RealFftPlanner::<f64>::new().plan_fft_forward(FFT_SIZE);
         let window = std::array::from_fn(|i| {
-            0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / FFT_SIZE as f32).cos()
+            0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / FFT_SIZE as f64).cos()
         });
-        let log_step = 6.4_f32.ln() / 27.0;
-        let top_mel = 15.0 + (8.0_f32).ln() / log_step;
+        let log_step = 6.4_f64.ln() / 27.0;
+        let top_mel = 15.0 + (8.0_f64).ln() / log_step;
         let hz = |i: usize| {
-            let mel = top_mel * i as f32 / (MEL_BINS + 1) as f32;
+            let mel = top_mel * i as f64 / (MEL_BINS + 1) as f64;
             if mel < 15.0 {
                 200.0 * mel / 3.0
             } else {
@@ -127,7 +160,7 @@ impl WhisperFeatures {
             let (left, middle, right) = (hz(i), hz(i + 1), hz(i + 2));
             (0..=FFT_SIZE / 2)
                 .filter_map(|bin| {
-                    let freq = bin as f32 * SAMPLE_RATE as f32 / FFT_SIZE as f32;
+                    let freq = bin as f64 * SAMPLE_RATE as f64 / FFT_SIZE as f64;
                     let triangular =
                         ((freq - left) / (middle - left)).min((right - freq) / (right - middle));
                     (triangular > 0.0).then_some((bin, triangular * 2.0 / (right - left)))
@@ -150,20 +183,25 @@ impl WhisperFeatures {
         let pad = CONTEXT_SAMPLES - samples.len();
         self.pcm[..pad].fill(0.0);
         self.pcm[pad..].copy_from_slice(samples);
-        let mean = self.pcm.iter().sum::<f32>() / CONTEXT_SAMPLES as f32;
-        let variance = self
+        // Normalize in f32 as the pinned extractor does. Accumulate with
+        // extra precision to avoid cancellation over 128,000 samples.
+        let mean =
+            (samples.iter().map(|&v| f64::from(v)).sum::<f64>() / CONTEXT_SAMPLES as f64) as f32;
+        let variance = (self
             .pcm
             .iter()
-            .map(|sample| (sample - mean).powi(2))
-            .sum::<f32>()
-            / CONTEXT_SAMPLES as f32;
-        let scale = (variance + 1e-7).sqrt().recip();
+            .map(|v| f64::from((v - mean).powi(2)))
+            .sum::<f64>()
+            / CONTEXT_SAMPLES as f64) as f32;
+        let deviation = (variance + 1e-7).sqrt();
         for sample in &mut self.pcm {
-            *sample = (*sample - mean) * scale;
+            *sample = (*sample - mean) / deviation;
         }
 
+        // The upstream feature extractor promotes the normalized waveform
+        // to double precision for FFT, power and filterbank accumulation.
         let mut log_mels = vec![0.0; MEL_BINS * FRAMES];
-        let mut peak = f32::NEG_INFINITY;
+        let mut peak = f64::NEG_INFINITY;
         let mut power = [0.0; FFT_SIZE / 2 + 1];
         // Windows wholly inside the left padding are identical, including
         // after waveform normalization and reflection at the left edge.
@@ -181,7 +219,7 @@ impl WhisperFeatures {
                 } else {
                     2 * (CONTEXT_SAMPLES - 1) - index
                 };
-                *output = self.pcm[reflected] * self.window[i];
+                *output = f64::from(self.pcm[reflected]) * self.window[i];
             }
             self.fft.process_with_scratch(
                 &mut self.input,
@@ -195,7 +233,7 @@ impl WhisperFeatures {
                 let energy = filter
                     .iter()
                     .map(|&(bin, weight)| weight * power[bin])
-                    .sum::<f32>();
+                    .sum::<f64>();
                 let log = energy.max(1e-10).log10();
                 log_mels[mel * FRAMES + frame] = log;
                 peak = peak.max(log);
@@ -210,13 +248,34 @@ impl WhisperFeatures {
                 *mel = (mel.max(peak - 8.0) + 4.0) / 4.0;
             }
         }
-        Ok(log_mels)
+        Ok(log_mels.into_iter().map(|value| value as f32).collect())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn separate_phrases_share_a_cursor_but_not_a_silence_dependent_score_input() {
+        let mut audio = vec![0.35; 3200];
+        audio.extend([0.0; 6400]);
+        audio.extend([0.2; 3200]);
+        let mut with_pause = audio.clone();
+        with_pause.extend([0.0; 1600]);
+        let context = scoring_context(&with_pause);
+        assert_eq!(context, &with_pause[7680..12800 + HOP]);
+        let mut longer = with_pause.clone();
+        longer.extend([0.0; 3200]);
+        assert_eq!(scoring_context(&longer), context);
+        assert_eq!(scoring_context(&audio), &audio[7680..]);
+        audio[3200..9600].fill(0.005);
+        assert_eq!(scoring_context(&audio), audio);
+        audio[3200..6400].fill(0.0);
+        assert_eq!(scoring_context(&audio), audio);
+        assert!(scoring_context(&[]).is_empty());
+        assert_eq!(scoring_context(&[0.0; 480]), &[0.0; 480]);
+    }
 
     #[test]
     fn silence_has_the_expected_whisper_feature_floor() {

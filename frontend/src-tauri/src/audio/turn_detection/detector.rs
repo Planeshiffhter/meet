@@ -12,6 +12,16 @@ const MIN_VOICED_FRAMES: u64 = 4;
 const PRE_ROLL_SAMPLES: usize = 4 * FRAME_SAMPLES;
 const FIRST_CHECK_FRAMES: u64 = 2;
 
+// The text/intent provider can veto an early cut. It can never manufacture
+// one or override the acoustic threshold. No transcript is sent or stored.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum TurnIntent {
+    #[default]
+    Auto,
+    Continuing,
+}
+
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct TurnOptions {
@@ -138,9 +148,21 @@ impl TurnPolicy {
     }
 }
 
+fn activity(frame: &[f32], silero: f32) -> f32 {
+    // A fully quiet input frame cannot contain voiced speech even if
+    // Silero's recurrent state still reports the preceding syllable.
+    if frame.iter().all(|v| v.abs() <= super::model::QUIET) {
+        0.0
+    } else {
+        silero
+    }
+}
+
 pub(super) struct TurnDetector {
     silero: VadSession,
     smart_turn: Option<SmartTurn>,
+    pending_score: Option<f32>,
+    hold_pause: bool,
     policy: TurnPolicy,
     history: VecDeque<f32>,
     pending: Vec<f32>,
@@ -158,6 +180,8 @@ impl TurnDetector {
         Ok(Self {
             silero: VadSession::new(config)?,
             smart_turn: Some(smart_turn),
+            pending_score: None,
+            hold_pause: false,
             policy: TurnPolicy {
                 options,
                 ..TurnPolicy::default()
@@ -174,6 +198,15 @@ impl TurnDetector {
         start_sample: u64,
         samples: &[f32],
     ) -> Result<TurnChunkResult, String> {
+        self.ingest_with_intent(start_sample, samples, TurnIntent::Auto)
+    }
+
+    pub(super) fn ingest_with_intent(
+        &mut self,
+        start_sample: u64,
+        samples: &[f32],
+        intent: TurnIntent,
+    ) -> Result<TurnChunkResult, String> {
         if self.failed {
             return Err("Close and restart this stream after the audio processing error.".into());
         }
@@ -185,7 +218,7 @@ impl TurnDetector {
         let mut turns = Vec::new();
         let complete = pending.len() / FRAME_SAMPLES * FRAME_SAMPLES;
         for frame in pending[..complete].chunks_exact(FRAME_SAMPLES) {
-            match self.process_frame(frame) {
+            match self.process_frame(frame, intent) {
                 Ok(turn) => turns.extend(turn),
                 Err(_) => {
                     self.failed = true;
@@ -235,10 +268,10 @@ impl TurnDetector {
             .copied()
             .filter(|p| (0.0..=1.0).contains(p))
             .ok_or_else(|| anyhow!("Invalid Silero speech probability"))?;
-        Ok(self.policy.advance(probability))
+        Ok(self.policy.advance(activity(frame, probability)))
     }
 
-    fn process_frame(&mut self, frame: &[f32]) -> Result<Option<TurnBoundary>> {
+    fn process_frame(&mut self, frame: &[f32], intent: TurnIntent) -> Result<Option<TurnBoundary>> {
         let action = self.analyze(frame)?;
         let capacity = if self.policy.speech.is_some() {
             CONTEXT_SAMPLES
@@ -249,8 +282,32 @@ impl TurnDetector {
         self.history.drain(..excess);
         self.history.extend(frame);
 
+        let candidate = self.pending_score.take();
+        let first_quiet = self.policy.speech.as_ref().is_some_and(|span| {
+            span.voiced_frames >= MIN_VOICED_FRAMES
+                && self.policy.frame == span.last_voiced_frame + 1
+        });
+        let hold = intent == TurnIntent::Continuing;
+        let veto = std::mem::replace(&mut self.hold_pause, first_quiet && hold) || hold;
+        // Start inference one frame earlier on a clean pause. The second
+        // quiet frame must still confirm the boundary. Resumed speech,
+        // newly audible samples or an intent veto discard the candidate.
+        let silent = frame
+            .iter()
+            .all(|sample| sample.abs() <= super::model::QUIET);
+        if first_quiet && silent && !hold {
+            self.pending_score = self.score();
+        }
         let boundary = match action {
-            FrameAction::Score => self.semantic_boundary(),
+            FrameAction::Score if veto => None,
+            FrameAction::Score => {
+                let confidence = candidate.filter(|_| silent).or_else(|| self.score());
+                if confidence.is_some_and(|p| p >= self.policy.options.completion_threshold) {
+                    self.policy.complete(EndReason::Semantic, confidence)
+                } else {
+                    None
+                }
+            }
             FrameAction::Timeout => self.policy.complete(EndReason::SilenceTimeout, None),
             FrameAction::Wait => None,
         };
@@ -260,13 +317,10 @@ impl TurnDetector {
         Ok(boundary)
     }
 
-    fn semantic_boundary(&mut self) -> Option<TurnBoundary> {
+    fn score(&mut self) -> Option<f32> {
         let model = self.smart_turn.as_mut()?;
         match model.probability(self.history.make_contiguous()) {
-            Ok(confidence) if confidence >= self.policy.options.completion_threshold => {
-                self.policy.complete(EndReason::Semantic, Some(confidence))
-            }
-            Ok(_) => None,
+            Ok(confidence) => Some(confidence),
             Err(_) => {
                 log::warn!(
                     "Smart Turn inference failed. Using the silence timeout for this stream."
@@ -281,6 +335,24 @@ impl TurnDetector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn silent_frames_do_not_inherit_confidence_from_the_previous_syllable() {
+        let mut policy = TurnPolicy::default();
+        let mut frame = [0.0; FRAME_SAMPLES];
+        frame[FRAME_SAMPLES - 1] = 0.004;
+        for _ in 0..4 {
+            assert_eq!(policy.advance(activity(&frame, 0.9)), FrameAction::Wait);
+        }
+        frame.fill(0.0);
+        assert_eq!(policy.advance(activity(&frame, 0.95)), FrameAction::Wait);
+        assert_eq!(policy.advance(activity(&frame, 0.90)), FrameAction::Score);
+        let span = policy.speech.unwrap();
+        assert_eq!(span.voiced_frames, 4);
+        assert_eq!(span.last_voiced_frame, 4);
+        frame[0] = 0.1;
+        assert_eq!(activity(&frame, 0.02), 0.02);
+    }
 
     #[test]
     fn end_of_stream_keeps_a_partial_tail_without_inventing_time_or_repeating_speech() {
@@ -343,7 +415,7 @@ mod tests {
     #[ignore = "requires the pinned Smart Turn ONNX model and synthetic fixtures from MEET_TURN_TEST_DIR"]
     fn silero_and_smart_turn_distinguish_a_completed_turn_from_a_hesitation() {
         let folder = std::path::PathBuf::from(std::env::var_os("MEET_TURN_TEST_DIR").unwrap());
-        let check = |stem: &str| {
+        let check = |stem: &str, intent: TurnIntent| {
             let audio = std::fs::read(folder.join(format!("{stem}.f32"))).unwrap();
             let mut samples: Vec<f32> = audio
                 .chunks_exact(4)
@@ -358,7 +430,7 @@ mod tests {
             let mut start = 0;
             let mut turns = Vec::new();
             for chunk in samples.chunks(503) {
-                let result = detector.ingest(start, chunk).unwrap();
+                let result = detector.ingest_with_intent(start, chunk, intent).unwrap();
                 assert_eq!(result.next_sample, start + chunk.len() as u64);
                 start = result.next_sample;
                 turns.extend(result.turns);
@@ -366,8 +438,12 @@ mod tests {
             assert_eq!(turns.len(), 1);
             turns.pop().unwrap()
         };
-        let finished = check("finished");
-        let unfinished = check("unfinished");
+        let finished = check("finished", TurnIntent::Auto);
+        let unfinished = check("unfinished", TurnIntent::Auto);
+        let held = check("finished", TurnIntent::Continuing);
+        assert_eq!(held.reason, EndReason::SilenceTimeout);
+        assert_eq!(held.decision_ms - held.speech_end_ms, 750);
+        assert!(held.completion_probability.is_none());
         assert_eq!(finished.reason, EndReason::Semantic);
         assert_eq!(finished.decision_ms - finished.speech_end_ms, 60);
         assert_eq!(unfinished.reason, EndReason::SilenceTimeout);

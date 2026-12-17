@@ -1,7 +1,7 @@
 mod detector;
 mod model;
 
-use detector::{TurnChunkResult, TurnDetector, TurnOptions, MAX_CHUNK_SAMPLES};
+use detector::{TurnChunkResult, TurnDetector, TurnIntent, TurnOptions, MAX_CHUNK_SAMPLES};
 use std::{path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Manager, Runtime, State};
 use tokio::sync::Mutex;
@@ -92,6 +92,7 @@ pub(crate) async fn push_turn_audio(
     stream_id: String,
     start_sample: u64,
     samples: Vec<f32>,
+    turn_intent: Option<TurnIntent>,
 ) -> Result<TurnChunkResult, String> {
     if samples.is_empty()
         || samples.len() > MAX_CHUNK_SAMPLES
@@ -99,7 +100,13 @@ pub(crate) async fn push_turn_audio(
     {
         return Err("Send 1 to 1600 normalized mono samples at 16 kHz per call.".into());
     }
-    process(&service, stream_id, start_sample, Some(samples)).await
+    process(
+        &service,
+        stream_id,
+        start_sample,
+        Some((samples, turn_intent.unwrap_or_default())),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -115,7 +122,7 @@ async fn process(
     service: &Service,
     stream_id: String,
     start_sample: u64,
-    samples: Option<Vec<f32>>,
+    samples: Option<(Vec<f32>, TurnIntent)>,
 ) -> Result<TurnChunkResult, String> {
     let finishing = samples.is_none();
     let mut detector = service
@@ -133,7 +140,7 @@ async fn process(
     // leaves the stream available for a retry, and cancellation wins over work.
     let (_detector, result) = tokio::task::spawn_blocking(move || {
         let result = match samples {
-            Some(chunk) => detector.ingest(start_sample, &chunk),
+            Some((chunk, intent)) => detector.ingest_with_intent(start_sample, &chunk, intent),
             None => detector.finish(start_sample),
         };
         (detector, result)
