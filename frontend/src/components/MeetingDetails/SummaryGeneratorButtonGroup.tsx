@@ -14,11 +14,14 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Sparkles, Settings, Loader2, FileText, Check, Square } from 'lucide-react';
 import Analytics from '@/lib/analytics';
 import { useState, useEffect, ReactNode } from 'react';
+import type { TemplateInfo } from '@/hooks/meeting-details/useTemplates';
+import { TemplateStudioDialog } from './TemplateStudioDialog';
 
 interface SummaryGeneratorButtonGroupProps {
   languageSlot?: ReactNode;
@@ -29,9 +32,10 @@ interface SummaryGeneratorButtonGroupProps {
   onStopGeneration: () => void;
   customPrompt: string;
   summaryStatus: 'idle' | 'processing' | 'summarizing' | 'regenerating' | 'completed' | 'error';
-  availableTemplates: Array<{ id: string, name: string, description: string }>;
+  availableTemplates: TemplateInfo[];
   selectedTemplate: string;
   onTemplateSelect: (templateId: string, templateName: string) => void;
+  onTemplateSaved: (template: TemplateInfo) => void;
   hasTranscripts?: boolean;
   hasSummary?: boolean;
   isModelConfigLoading?: boolean;
@@ -49,6 +53,7 @@ export function SummaryGeneratorButtonGroup({
   availableTemplates,
   selectedTemplate,
   onTemplateSelect,
+  onTemplateSaved,
   hasTranscripts = true,
   hasSummary = false,
   isModelConfigLoading = false,
@@ -56,6 +61,7 @@ export function SummaryGeneratorButtonGroup({
   languageSlot
 }: SummaryGeneratorButtonGroupProps) {
   const [settingsDialogOpen, setSettingsDialogOpen] = useState(false);
+  const [templateStudioOpen, setTemplateStudioOpen] = useState(false);
 
   // Expose the function to open the modal via callback registration
   useEffect(() => {
@@ -161,35 +167,45 @@ export function SummaryGeneratorButtonGroup({
       </Dialog>
 
       {/* Template selector dropdown */}
-      {availableTemplates.length > 0 && (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="outline"
-              size="sm"
-              title="Select summary template"
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="outline"
+            size="sm"
+            title="Select summary template"
+            aria-label="Select summary template"
+          >
+            <FileText />
+            <span className="hidden @[40rem]:inline">Template</span>
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="max-h-[60vh] overflow-y-auto">
+          {availableTemplates.map((template) => (
+            <DropdownMenuItem
+              key={template.id}
+              onClick={() => onTemplateSelect(template.id, template.name)}
+              title={template.description}
+              className="flex items-center justify-between gap-2"
             >
-              <FileText />
-              <span className="hidden @[40rem]:inline">Template</span>
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            {availableTemplates.map((template) => (
-              <DropdownMenuItem
-                key={template.id}
-                onClick={() => onTemplateSelect(template.id, template.name)}
-                title={template.description}
-                className="flex items-center justify-between gap-2"
-              >
-                <span>{template.name}</span>
-                {selectedTemplate === template.id && (
-                  <Check className="h-4 w-4 text-green-600" />
-                )}
-              </DropdownMenuItem>
-            ))}
-
-          </DropdownMenuContent>
-        </DropdownMenu>
+              <span>{template.name}</span>
+              {selectedTemplate === template.id && (
+                <Check className="h-4 w-4 text-green-600" />
+              )}
+            </DropdownMenuItem>
+          ))}
+          {availableTemplates.length > 0 && <DropdownMenuSeparator />}
+          <DropdownMenuItem onSelect={() => setTemplateStudioOpen(true)}>
+            Manage templates
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {templateStudioOpen && (
+        <TemplateStudioDialog
+          templates={availableTemplates}
+          selectedTemplate={selectedTemplate}
+          onSaved={onTemplateSaved}
+          onClose={() => setTemplateStudioOpen(false)}
+        />
       )}
     </ButtonGroup>
   );

@@ -3,6 +3,9 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { ChevronDown, ChevronRight, File, Settings, ChevronLeftCircle, ChevronRightCircle, Calendar, StickyNote, Home, Trash2, Mic, Square, Plus, Search, Pencil, NotebookPen, SearchIcon, X, Upload } from 'lucide-react';
 import { useRouter, usePathname } from 'next/navigation';
+import Link from 'next/link';
+import { formatTranscriptSourceTime, transcriptSourceHref } from '@/lib/transcript-source';
+import { AskMeetings } from './AskMeetings';
 import { useSidebar } from './SidebarProvider';
 import type { CurrentMeeting } from '@/components/Sidebar/SidebarProvider';
 import { ConfirmationModal } from '../ConfirmationModel/confirmation-modal';
@@ -239,23 +242,10 @@ const Sidebar: React.FC = () => {
     }
   };
 
-  // Handle search input changes
-  const handleSearchChange = useCallback(async (value: string) => {
+  const handleSearchChange = (value: string) => {
     setSearchQuery(value);
-
-    // If search query is empty, just return to normal view
-    if (!value.trim()) return;
-
-    // Search through transcripts
-    await searchTranscripts(value);
-
-    // Make sure the meetings folder is expanded when searching
-    if (!expandedFolders.has('meetings')) {
-      const newExpanded = new Set(expandedFolders);
-      newExpanded.add('meetings');
-      setExpandedFolders(newExpanded);
-    }
-  }, [expandedFolders, searchTranscripts]);
+    void searchTranscripts(value);
+  };
 
   // Combine search results with sidebar items
   const filteredSidebarItems = useMemo(() => {
@@ -547,11 +537,14 @@ const Sidebar: React.FC = () => {
     );
   };
 
-  // Find matching transcript snippet for a meeting item
-  const findMatchingSnippet = (itemId: string) => {
-    if (!searchQuery.trim() || !searchResults.length) return null;
-    return searchResults.find(result => result.id === itemId);
-  };
+  const matchesByMeeting = useMemo(() => {
+    const grouped = new Map<string, typeof searchResults>();
+    for (const result of searchResults) {
+      const matches = grouped.get(result.id) ?? [];
+      grouped.set(result.id, [...matches, result]);
+    }
+    return grouped;
+  }, [searchResults]);
 
   const renderItem = (item: SidebarItem, depth = 0) => {
     const isExpanded = expandedFolders.has(item.id);
@@ -560,8 +553,8 @@ const Sidebar: React.FC = () => {
     const isMeetingItem = item.id.includes('-') && !item.id.startsWith('intro-call');
 
     // Check if this item has a matching transcript snippet
-    const matchingResult = isMeetingItem ? findMatchingSnippet(item.id) : null;
-    const hasTranscriptMatch = !!matchingResult;
+    const matches = isMeetingItem && searchQuery.trim() ? matchesByMeeting.get(item.id) : undefined;
+    const hasTranscriptMatch = Boolean(matches?.length);
 
     if (isCollapsed) return null;
 
@@ -644,12 +637,20 @@ const Sidebar: React.FC = () => {
                 )}
               </div>
 
-              {/* Show transcript match snippet if available */}
-              {hasTranscriptMatch && (
-                <div className="mt-1 ml-8 text-xs text-gray-500 bg-yellow-50 p-1.5 rounded border border-yellow-100 line-clamp-2">
-                  <span className="font-medium text-yellow-600">Match:</span> {matchingResult.matchContext}
-                </div>
-              )}
+              {matches?.map((result) => (
+                <Link
+                  key={result.segmentId}
+                  href={transcriptSourceHref(item.id, result.segmentId)}
+                  prefetch={false}
+                  onClick={(event) => event.stopPropagation()}
+                  className="mt-1 ml-8 rounded border border-yellow-100 bg-yellow-50 p-1.5 text-xs text-gray-700 hover:border-yellow-400 focus-visible:outline-blue-600"
+                >
+                  <span className="block font-semibold text-blue-700">
+                    {formatTranscriptSourceTime(result.audioStartTime) ?? 'Open transcript excerpt'}
+                  </span>
+                  <span className="line-clamp-2">{result.matchContext}</span>
+                </Link>
+              ))}
             </div>
           )}
         </div>
@@ -734,6 +735,8 @@ const Sidebar: React.FC = () => {
               </div>
             )}
           </div>
+
+          {!isCollapsed && <AskMeetings />}
 
           {/* Content area */}
           <div className="flex-1 flex flex-col min-h-0">
