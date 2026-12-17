@@ -38,7 +38,7 @@ An assertion such as “returned something” misses a wrong meeting, a stale pa
 
 ## Local verification
 
-Use the pinned tools in [Core CI](../.github/workflows/pr-main-check.yml) and follow [native setup and sidecar preparation](BUILDING.md#first-run-sidecar-setup). Run from the repository root on Linux with Python 3.11+, Git, Node 20.20.0, pnpm 9.15.9, Bun 1.3.14, Rust 1.99.1, FFmpeg, ONNX Runtime 1.22, Xvfb, D-Bus and the Tauri build libraries. Use a clean worktree, a fetched base and staged changes or a local commit for diff checks.
+Use the pinned tools in [Core CI](../.github/workflows/pr-main-check.yml) and follow [native setup and sidecar preparation](BUILDING.md#first-run-sidecar-setup). Run from the repository root on Linux with Python 3.11+, Git, Node 20.20.0, pnpm 9.15.9, Bun 1.3.14, Rust 1.99.1, FFmpeg, ONNX Runtime 1.22, Xvfb, D-Bus, OpenSSL, PulseAudio with pactl, eSpeak NG and the Tauri build libraries. The native runner uses temporary virtual sinks, a synthetic input and generated speech. It leaves the macOS hardware detector for a real device run. Use a clean worktree, a fetched base and staged changes or a local commit for diff checks.
 
 ```bash
 git fetch origin main

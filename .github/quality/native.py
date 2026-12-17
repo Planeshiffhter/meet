@@ -1,14 +1,18 @@
 """Run the native suites without filters and fail on missing or unexpected ignores."""
+import json
 import re
 import subprocess
 
-# Only these exact Linux cases need a live device/server or independent audio.
+from virtual_audio import exercise
+
+# A second, isolated invocation must exercise all but the hardware-only case.
+MANUAL = "audio::system_detector::tests::test_system_audio_detector"
 IGNORES = {
     "audio::capture::pulse_linux::tests::" + name for name in (
         "graceful_closeout_on_an_isolated_virtual_sink", "test_capture_reads_nonzero_samples",
         "test_exact_ids_with_duplicate_descriptions", "test_list_sinks", "test_list_sources",
     )
-} | {"audio::system_detector::tests::test_system_audio_detector",
+} | {MANUAL,
      "audio::import::tests::test_import_pipeline_decode_vad"}
 
 RACES = ("racing_stops_have_one_owner_until_both_attempt_admission",
@@ -30,8 +34,19 @@ def run():
     for package, target, minimum, allowed in (
         ("meetily", "--lib", 376, IGNORES), ("llama-helper", "--bin=llama-helper", 2, set())
     ):
-        result = subprocess.run(["cargo", "test", "--locked", "-p", package, target, "--",
-                                 "--test-threads=1", "--color=never"], stdout=subprocess.PIPE, text=True)
+        # Ask Cargo for the exact executable. Reuse it for repeats so the
+        # build script cannot swap binaries or spend minutes relinking.
+        artifacts = subprocess.check_output(
+            ["cargo", "test", "--locked", "-p", package, target, "--no-run",
+             "--message-format=json-render-diagnostics"], text=True)
+        binaries = [message["executable"] for message in map(json.loads, artifacts.splitlines())
+                    if message["reason"] == "compiler-artifact" and message.get("executable")
+                    and message["profile"]["test"]]
+        if len(binaries) != 1:
+            raise ValueError(f"Expected one test binary for {package}")
+        binary = binaries[0]
+        result = subprocess.run([binary, "--test-threads=1", "--color=never"],
+                                stdout=subprocess.PIPE, text=True)
         print(result.stdout, flush=True)
         result.check_returncode()
         check_output(result.stdout, minimum, allowed)
@@ -41,13 +56,13 @@ def run():
                 if f"::{name} ... ok" not in result.stdout:
                     raise ValueError(f"Missing concurrency case: {name}")
             for _ in range(3):
-                repeat = subprocess.run(["cargo", "test", "--locked", "-q", "-p", "meetily",
-                                         "--lib", "--", *RACES, "--test-threads=3"],
+                repeat = subprocess.run([binary, *RACES, "--test-threads=3"],
                                         text=True, stdout=subprocess.PIPE)
                 print(repeat.stdout)
                 repeat.check_returncode()
                 if "3 passed; 0 failed; 0 ignored;" not in repeat.stdout:
                     raise ValueError("Concurrency checks missing")
+            exercise(binary, IGNORES - {MANUAL})
 
 
 if __name__ == "__main__":

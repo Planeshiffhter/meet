@@ -168,7 +168,7 @@ This document provides a quick overview of all available CI/CD workflows in this
 
 `pr-main-check.yml` runs on PRs to main, pushes to main and manual dispatch. The **Meet quality gate** aggregates all mandatory checks. The independent `integrity.yml` reads the base branch policy, PR evidence, changed lines and approvals. It reports **Meet verification integrity** on the proposed commit. A maintainer should rerun that workflow after independent review of a protected change. It must never execute PR code.
 
-See the [guide](../../docs/verification.md) for local reproduction, the [audit](../../docs/quality-audit.md) for scope and gaps, and [the ruleset](../quality/main-ruleset.json) for required status names. Release publication is manual on main.
+See the [guide](../../docs/verification.md) for local reproduction, the [audit](../../docs/quality-audit.md) for scope and gaps, and [the ruleset](../quality/main-ruleset.json) for required status names. Release publication remains manual on main and requires a successful Core CI push run for that exact commit.
 
 ---
 

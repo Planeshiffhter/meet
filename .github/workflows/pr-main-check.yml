@@ -54,7 +54,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -140,7 +140,7 @@ jobs:
       - name: Install native Linux build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth dbus-x11 openssl ffmpeg build-essential cmake ninja-build pkg-config clang-21 libclang-21-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libasound2-dev libpulse-dev libopenblas-dev libx11-dev libxtst-dev libxrandr-dev libssl-dev
+          sudo apt-get install -y xvfb xauth dbus-x11 openssl pulseaudio pulseaudio-utils espeak-ng ffmpeg build-essential cmake ninja-build pkg-config clang-21 libclang-21-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libasound2-dev libpulse-dev libopenblas-dev libx11-dev libxtst-dev libxrandr-dev libssl-dev
       - name: Install pinned ONNX Runtime for ort-sys
         shell: bash
         run: |

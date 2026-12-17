@@ -22,11 +22,23 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
+      actions: read
     runs-on: ubuntu-latest
     outputs:
       release-id: ${{ steps.create-release.outputs.result }}
       version: ${{ steps.get-version.outputs.version }}
     steps:
+      - name: Require successful Core CI for this exact main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          result=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/pr-main-check.yml/runs" \
+            -f branch=main -f event=push -f head_sha="$GITHUB_SHA" -f per_page=1 \
+            --jq '.workflow_runs[0] | [.head_sha, .status, .conclusion] | join(" ")')
+          if [[ "$result" != "$GITHUB_SHA completed success" ]]; then
+            echo "A successful push check for this revision is required before drafting a release."
+            exit 1
+          fi
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
