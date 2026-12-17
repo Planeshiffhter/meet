@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
-pub(super) const MAX_PHRASE_TOKENS: usize = 16;
+// One token per UTF-8 byte, including a leading boundary and up to three
+// code points for each lowercased input character.
+pub(super) const MAX_PHRASE_TOKENS: usize = 1 + super::MAX_PHRASE_CHARS * 3 * 4;
 const ANY_WORD: usize = 0;
 const AT_START: usize = 1;
 const START_BOOST: f32 = 1.0;
@@ -14,12 +16,16 @@ struct Node {
 
 pub(crate) struct TokenBias {
     nodes: Vec<Node>,
+    depth: usize,
+    space: Option<i32>,
 }
 
 impl TokenBias {
     pub(super) fn new() -> Self {
         Self {
             nodes: vec![Node::default(), Node::default()],
+            depth: 0,
+            space: None,
         }
     }
 
@@ -28,6 +34,7 @@ impl TokenBias {
         if tokens.is_empty() || tokens.len() > MAX_PHRASE_TOKENS {
             return;
         }
+        self.depth = self.depth.max(tokens.len());
         let mut at = if start_only { AT_START } else { ANY_WORD };
         for &token in tokens {
             if let Some(&child) = self.nodes[at].children.get(&token) {
@@ -71,15 +78,15 @@ impl TokenBias {
                 }
             }
         };
-        let first_suffix = history.len().saturating_sub(MAX_PHRASE_TOKENS - 1);
+        let first_suffix = history.len().saturating_sub(self.depth.saturating_sub(1));
         for start in first_suffix..=history.len() {
             consider(ANY_WORD, &history[start..]);
         }
-        if includes_start && history.len() < MAX_PHRASE_TOKENS {
+        if includes_start && history.len() < self.depth {
             consider(AT_START, history);
         }
         for (token, amount) in candidates {
-            if token == protected_token {
+            if token == protected_token || Some(token) == self.space {
                 continue;
             }
             if let Some(score) = logits.get_mut(token as usize) {
@@ -106,11 +113,14 @@ pub(super) fn spelling_phrases<'a>(
     phrases: &[String],
 ) -> TokenBias {
     let pieces: HashMap<_, _> = pieces
-        .filter(|(_, bytes)| bytes.iter().any(|value| !value.is_ascii_whitespace()))
+        .filter(|(_, bytes)| !bytes.is_empty())
         .map(|(id, bytes)| (bytes, id))
         .collect();
     let longest_piece = pieces.keys().map(|piece| piece.len()).max().unwrap_or(0);
     let mut trie = TokenBias::new();
+    // SentencePiece may emit a standalone word boundary. Follow it as
+    // context but never encourage the decoder to insert whitespace.
+    trie.space = pieces.get(b" ".as_slice()).copied();
     let mut spelling = vec![HashMap::new(), HashMap::new()];
     let mut terminal = vec![false; spelling.len()];
     for phrase in phrases {
@@ -150,16 +160,60 @@ pub(super) fn spelling_phrases<'a>(
         }
     }
     // Remove partial encodings that cannot lead to a full supported phrase.
+    let mut depth = vec![0; trie.nodes.len()];
     for at in (0..trie.nodes.len()).rev() {
         trie.nodes[at].children.retain(|_, child| terminal[*child]);
         terminal[at] |= !trie.nodes[at].children.is_empty();
+        depth[at] = trie.nodes[at]
+            .children
+            .values()
+            .map(|&child| 1 + depth[child])
+            .max()
+            .unwrap_or(0);
     }
+    trie.depth = depth[ANY_WORD].max(depth[AT_START]);
     trie
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_split_phrases_continue_only_after_their_full_prefix() {
+        let pieces = [
+            (1, b" a".as_slice()),
+            (2, b"a".as_slice()),
+            (3, b"z".as_slice()),
+        ];
+        let trie = spelling_phrases(pieces.into_iter(), &[format!("{}z", "a".repeat(30))]);
+        let mut history = vec![1];
+        history.extend([2; 29]);
+        let mut logits = [1.0, 0.0, 0.0, 0.0];
+        trie.apply(&mut logits, &history, false, 4);
+        assert_eq!(logits[3], 2.0);
+        history[4] = 9;
+        logits[3] = 0.0;
+        trie.apply(&mut logits, &history, false, 4);
+        assert_eq!(logits[3], 0.0);
+    }
+
+    #[test]
+    fn separate_word_boundaries_are_followed_without_boosting_whitespace() {
+        let pieces = [
+            (1, b" ".as_slice()),
+            (2, b"red".as_slice()),
+            (3, b"kite".as_slice()),
+        ];
+        let trie = spelling_phrases(pieces.into_iter(), &["red kite".into()]);
+        let mut scores = [1.0, 0.0, 0.0, 0.0];
+        trie.apply(&mut scores, &[9, 1, 2, 1], false, 4);
+        assert_eq!(scores[3], 2.0);
+        assert_eq!(scores[1], 0.0);
+        let mut midword = [1.0, 0.0, 0.0, 0.0];
+        trie.apply(&mut midword, &[9, 2, 1], false, 4);
+        assert_eq!(midword[3], 0.0);
+    }
 
     #[test]
     fn continuations_receive_one_bounded_boost_and_only_for_a_matching_suffix() {
