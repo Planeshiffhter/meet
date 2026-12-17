@@ -122,7 +122,7 @@ export function VoiceprintMatchDialog({ meetingId, suggestionCount, onSuggestion
           {!status && !error && <p role="status" className="text-sm text-gray-600">Checking voice profile settings…</p>}
           {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
           {status && (!status.enabled || !status.modelInstalled) && (
-            <p className="text-sm text-gray-700">Enable Voice Profiles, download the speaker model, and enroll in Transcript settings.</p>
+            <p className="text-sm text-gray-700">Enable Voice Profiles, download the speaker models, and enroll in Transcript settings.</p>
           )}
           {status?.enabled && status.modelInstalled && (
             <form onSubmit={match} className="space-y-4">

@@ -148,9 +148,9 @@ export function VoiceprintSettings() {
         <>
           {!status.modelInstalled && (
             <div className="space-y-2">
-              <p className="text-sm text-gray-600">Download the 25 MiB speaker model once to match voices offline.</p>
+              <p className="text-sm text-gray-600">Download ECAPA-TDNN and WeSpeaker once to match voices offline (105 MiB total).</p>
               <Button variant="outline" size="sm" disabled={installing} onClick={() => void installModel()}>
-                {installing ? 'Downloading…' : 'Download speaker model'}
+                {installing ? 'Downloading…' : 'Download speaker models'}
               </Button>
             </div>
           )}

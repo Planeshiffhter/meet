@@ -10,7 +10,7 @@ If you select OpenAI, Anthropic, Groq, OpenRouter, or a custom remote LLM endpoi
 
 Voice profiles start disabled. Enrollment requires the speaker to opt in, sign the consent statement, and choose their own local audio sample. Meet runs speaker matching on this device when you request it for a saved meeting. Suggested names stay in the current transcript view for review.
 
-Meet stores profile names, signed consent records, and voice embeddings in a passphrase-encrypted SQLite vault. The enrollment clip stays in its original location. Delete an individual profile or disable voice profiles to remove the entire active vault. Backups you create can retain encrypted copies. The speaker model download retrieves only model weights.
+Meet stores profile names, signed consent records, and voice embeddings in a passphrase-encrypted SQLite vault. The enrollment clip stays in its original location. Delete an individual profile or disable voice profiles to remove the entire active vault. Backups you create can retain encrypted copies. New enrollments use two local voice embeddings for independent checks. Downloads retrieve only ECAPA-TDNN and WeSpeaker model weights. Meet does not upload your clips or voiceprints.
 
 ## Optional analytics
 

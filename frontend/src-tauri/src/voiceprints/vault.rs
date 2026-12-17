@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 use zeroize::{Zeroize, Zeroizing};
 
-use super::model::EMBEDDING_LEN;
+use super::model::{ECAPA_LEN, EMBEDDING_LEN};
 
 const ROUNDS: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
 const SALT_LEN: usize = 16;
@@ -24,6 +24,10 @@ pub(super) struct Profile {
     pub consent_version: u32,
     pub signed_at: chrono::DateTime<chrono::Utc>,
     pub embedding: Vec<f32>,
+    // Existing signed profiles contain only WeSpeaker. Their raw audio
+    // was never stored. An additional vector requires fresh enrollment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ecapa: Option<Vec<f32>>,
 }
 
 impl Drop for Profile {
@@ -31,6 +35,7 @@ impl Drop for Profile {
         self.name.zeroize();
         self.signature.zeroize();
         self.embedding.zeroize();
+        self.ecapa.zeroize();
     }
 }
 
@@ -114,6 +119,10 @@ pub(super) fn open(sealed: &[u8], passphrase: &str) -> Result<Vec<Profile>, Stri
         || profiles.iter().any(|profile| {
             profile.embedding.len() != EMBEDDING_LEN
                 || profile.embedding.iter().any(|value| !value.is_finite())
+                || profile
+                    .ecapa
+                    .as_ref()
+                    .is_some_and(|v| v.len() != ECAPA_LEN || v.iter().any(|x| !x.is_finite()))
                 || validate_consent(
                     &profile.name,
                     &profile.signature,
@@ -154,6 +163,41 @@ pub(super) fn best_match<'a>(profiles: &'a [Profile], embedding: &[f32]) -> Opti
     best.filter(|_| winner >= MIN_SIMILARITY && winner - runner_up >= MIN_MARGIN)
 }
 
+// Require the same winner in both spaces for a newly enrolled speaker.
+// Never compare across model families or average away a failed check.
+pub(super) fn verified_match<'a>(
+    profiles: &'a [Profile],
+    embedding: &[f32],
+    ecapa: &[f32],
+) -> Option<&'a Profile> {
+    if embedding.len() != EMBEDDING_LEN
+        || ecapa.len() != ECAPA_LEN
+        || !ecapa.iter().chain(embedding).all(|v| v.is_finite())
+    {
+        return None;
+    }
+    let candidate = best_match(profiles, embedding)?;
+    let score = |value: &[f32]| value.iter().zip(ecapa).map(|(x, y)| x * y).sum::<f32>();
+    // Retain v1 matching for legacy profiles. A conflicting new profile
+    // still vetoes the suggestion, including in mixed-version vaults.
+    let confidence = candidate.ecapa.as_deref().map(score);
+    const FLOOR: f32 = 0.80;
+    if confidence.is_some_and(|v| v < FLOOR) {
+        return None;
+    }
+    for rival in profiles {
+        if rival.id != candidate.id
+            && rival
+                .ecapa
+                .as_deref()
+                .is_some_and(|v| score(v) >= confidence.map_or(FLOOR, |s| s - 0.08))
+        {
+            return None;
+        }
+    }
+    Some(candidate)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,7 +210,33 @@ mod tests {
             consent_version: CONSENT_VERSION,
             signed_at: chrono::Utc::now(),
             embedding,
+            ecapa: None,
         }
+    }
+
+    #[test]
+    fn encrypted_legacy_and_new_profiles_reject_disagreement_and_malformed_vectors() {
+        let passphrase = "synthetic migration test";
+        let known = vec![0.0625; EMBEDDING_LEN];
+        let mut profiles = vec![profile("A", known.clone())];
+        let mut vector = vec![0.0; ECAPA_LEN];
+        vector[0] = 1.0;
+        let old = open(&seal(&profiles, passphrase).unwrap(), passphrase).unwrap();
+        assert!(old[0].ecapa.is_none());
+        assert_eq!(verified_match(&old, &known, &vector).unwrap().id, "A");
+        profiles[0].ecapa = Some(vector.clone());
+        let fresh = open(&seal(&profiles, passphrase).unwrap(), passphrase).unwrap();
+        assert_eq!(verified_match(&fresh, &known, &vector).unwrap().id, "A");
+        assert!(verified_match(&fresh, &known, &vector[1..]).is_none());
+        let mut other = vec![0.0; ECAPA_LEN];
+        other[1] = 1.0;
+        assert!(verified_match(&fresh, &known, &other).is_none());
+        let mut rival = profile("B", known.iter().map(|x| -x).collect());
+        rival.ecapa = Some(vector.clone());
+        profiles.push(rival);
+        assert!(verified_match(&profiles, &known, &vector).is_none());
+        profiles[0].ecapa = Some(vec![1.0]);
+        assert!(open(&seal(&profiles, passphrase).unwrap(), passphrase).is_err());
     }
 
     #[test]

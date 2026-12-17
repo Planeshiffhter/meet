@@ -28,7 +28,7 @@ const VAULT_CHANGED: &str = "Voice profiles changed while this request was runni
 const DB_ERROR: &str = "Could not access voice profiles in the local database.";
 const BATCH_SIZE: usize = 12;
 const MODEL_ERROR: &str =
-    "Could not open the verified speaker model. Download it from Transcript settings.";
+    "Could not open the verified speaker models. Download them from Transcript settings.";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -198,7 +198,7 @@ pub(crate) async fn install_voiceprint_model<R: Runtime>(
         .ok_or(VAULT_DISABLED)?;
     model::download_model(&model_path(&app)?)
         .await
-        .map_err(|_| "Could not download and verify the speaker model.".into())
+        .map_err(|_| "Could not download and verify the speaker models.".into())
 }
 
 #[tauri::command]
@@ -281,6 +281,8 @@ pub(crate) async fn enroll_voiceprint<R: Runtime>(
         let embedding = model.embed(&samples)
             .map_err(|_| "Could not compute a voiceprint from the selected sample.")?
             .ok_or("Choose a sample with at least two seconds of clear, single-speaker audio at the start.")?;
+        let ecapa = model.ecapa_embedding(&samples)
+            .map_err(|_| "Could not compute the ECAPA voiceprint.")?;
         profiles.push(vault::Profile {
             id,
             name,
@@ -288,6 +290,7 @@ pub(crate) async fn enroll_voiceprint<R: Runtime>(
             consent_version,
             signed_at: chrono::Utc::now(),
             embedding,
+            ecapa: Some(ecapa),
         });
         vault::seal(&profiles, &passphrase)
     }).await?;
@@ -439,7 +442,12 @@ pub(crate) async fn match_voiceprints<R: Runtime>(
             };
             analyzed += 1;
             let embedding = Zeroizing::new(embedding);
-            if let Some(profile) = vault::best_match(&profiles, &embedding) {
+            let ecapa = Zeroizing::new(
+                model
+                    .ecapa_embedding(&samples)
+                    .map_err(|_| "Could not verify a saved transcript excerpt.")?,
+            );
+            if let Some(profile) = vault::verified_match(&profiles, &embedding, &ecapa) {
                 suggestions.push(Suggestion {
                     segment_id: id,
                     name: profile.name.clone(),
@@ -522,12 +530,54 @@ mod tests {
             cosine(&returning),
             cosine(&other)
         );
-        let profiles = [vault::test_profile("Synthetic A", enrolled)];
+        let mut profiles = [vault::test_profile("Synthetic A", enrolled)];
         assert_eq!(
             vault::best_match(&profiles, &returning).unwrap().name,
             "Synthetic A"
         );
         assert!(vault::best_match(&profiles, &other).is_none());
+        let mut ecapa = |file: &str, seconds: usize| {
+            let data: Vec<f32> = std::fs::read(fixture.join(file))
+                .unwrap()
+                .chunks_exact(4)
+                .map(|sample| f32::from_le_bytes(sample.try_into().unwrap()))
+                .collect();
+            model
+                .ecapa_embedding(&data[..seconds * model::SAMPLE_RATE])
+                .unwrap()
+        };
+        let a = ecapa("speaker-a-first.f32", 4);
+        let b = ecapa("speaker-a-second.f32", 4);
+        let c = ecapa("speaker-b.f32", 4);
+        // Independent centered Slaney mel front end and ONNX Runtime.
+        let similarity = |v: &[f32]| a.iter().zip(v).map(|(x, y)| x * y).sum::<f32>();
+        eprintln!(
+            "ECAPA returning {:.3}, unrelated {:.3}",
+            similarity(&b),
+            similarity(&c)
+        );
+        assert!((similarity(&b) - 0.83723).abs() < 0.003);
+        assert!((similarity(&c) - 0.75476).abs() < 0.003);
+        profiles[0].ecapa = Some(a);
+        assert_eq!(
+            vault::verified_match(&profiles, &returning, &b)
+                .unwrap()
+                .name,
+            "Synthetic A"
+        );
+        assert!(vault::verified_match(&profiles, &other, &c).is_none());
+        assert!(vault::verified_match(&profiles, &returning, &c).is_none());
+        // In the first two seconds of these fixtures, the competing voice
+        // is closer to the speaker than the genuine second sample. Even
+        // a strong WeSpeaker score must not turn that into a suggestion.
+        let short = ecapa("speaker-a-first.f32", 2);
+        let same = ecapa("speaker-a-second.f32", 2);
+        let rival = ecapa("speaker-b.f32", 2);
+        let score = |v: &[f32]| short.iter().zip(v).map(|(a, b)| a * b).sum::<f32>();
+        assert!(score(&rival) > score(&same));
+        profiles[0].ecapa = Some(short);
+        assert!(vault::verified_match(&profiles, &returning, &rival).is_none());
+        assert!(model.ecapa_embedding(&[0.0; 64000]).is_err());
         assert!(model
             .embed(&vec![0.0; 4 * model::SAMPLE_RATE])
             .unwrap()
