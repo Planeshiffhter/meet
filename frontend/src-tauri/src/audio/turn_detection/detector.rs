@@ -44,6 +44,7 @@ impl TurnOptions {
 enum EndReason {
     Semantic,
     SilenceTimeout,
+    EndOfStream,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -113,6 +114,17 @@ impl TurnPolicy {
             return FrameAction::Score;
         }
         FrameAction::Wait
+    }
+
+    fn finish(&mut self, samples: u64) -> Option<TurnBoundary> {
+        if self.speech.as_ref()?.voiced_frames < MIN_VOICED_FRAMES {
+            self.speech = None;
+            return None;
+        }
+        let mut turn = self.complete(EndReason::EndOfStream, None)?;
+        turn.decision_ms = samples / (SAMPLE_RATE as u64 / 1000);
+        turn.speech_end_ms = turn.speech_end_ms.min(turn.decision_ms);
+        Some(turn)
     }
 
     fn complete(&mut self, reason: EndReason, confidence: Option<f32>) -> Option<TurnBoundary> {
@@ -194,7 +206,26 @@ impl TurnDetector {
         })
     }
 
-    fn process_frame(&mut self, frame: &[f32]) -> Result<Option<TurnBoundary>> {
+    pub(super) fn finish(&mut self, start_sample: u64) -> Result<TurnChunkResult, String> {
+        // Validate the cursor before touching buffered PCM. Padding is only for
+        // Silero and must never count as observed silence or advance the cursor.
+        let mut result = self.ingest(start_sample, &[])?;
+        if !self.pending.is_empty() {
+            let mut frame = [0.0; FRAME_SAMPLES];
+            frame[..self.pending.len()].copy_from_slice(&self.pending);
+            self.pending.clear();
+            if self.analyze(&frame).is_err() {
+                self.failed = true;
+                self.history.clear();
+                return Err("Silero could not analyze the last frame. Close the stream.".into());
+            }
+        }
+        result.turns.extend(self.policy.finish(self.next_sample));
+        self.history.clear();
+        Ok(result)
+    }
+
+    fn analyze(&mut self, frame: &[f32]) -> Result<FrameAction> {
         // Silero forward advances recurrent state without retaining the
         // audio buffer used by its transcription segmentation path.
         let output = self.silero.forward(frame.to_vec())?;
@@ -204,7 +235,11 @@ impl TurnDetector {
             .copied()
             .filter(|p| (0.0..=1.0).contains(p))
             .ok_or_else(|| anyhow!("Invalid Silero speech probability"))?;
-        let action = self.policy.advance(probability);
+        Ok(self.policy.advance(probability))
+    }
+
+    fn process_frame(&mut self, frame: &[f32]) -> Result<Option<TurnBoundary>> {
+        let action = self.analyze(frame)?;
         let capacity = if self.policy.speech.is_some() {
             CONTEXT_SAMPLES
         } else {
@@ -246,6 +281,25 @@ impl TurnDetector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn end_of_stream_keeps_a_partial_tail_without_inventing_time_or_repeating_speech() {
+        let mut policy = TurnPolicy::default();
+        for _ in 0..5 {
+            policy.advance(0.9);
+        }
+        let end = (4 * FRAME_SAMPLES + 80) as u64;
+        let turn = policy.finish(end).unwrap();
+        assert_eq!(
+            (turn.start_ms, turn.speech_end_ms, turn.decision_ms),
+            (0, 125, 125)
+        );
+        assert_eq!(turn.reason, EndReason::EndOfStream);
+        assert!(turn.completion_probability.is_none());
+        assert!(policy.finish(end).is_none());
+        policy.advance(0.9);
+        assert!(policy.finish(end + FRAME_SAMPLES as u64).is_none());
+    }
 
     #[test]
     fn checks_after_two_quiet_frames_and_keeps_a_hesitation_open() {

@@ -10,9 +10,10 @@ Download Smart Turn once with `install_turn_detection_model`. `turn_detection_mo
 | --- | --- | --- |
 | `open_turn_detection` | Optional `options` with `completionThreshold` and `silenceTimeoutMs` | Local stream ID |
 | `push_turn_audio` | `streamId`, `startSample`, and 1 to 1,600 normalized PCM samples in `samples` | `nextSample` and zero or more `turns` |
-| `close_turn_detection` | `streamId` | Releases the stream and its audio context |
+| `finish_turn_detection` | `streamId`, `startSample` set to the last returned cursor | Returns the final chunk result and releases the stream on success |
+| `close_turn_detection` | `streamId` | Cancels the stream and discards pending audio |
 
-Start at sample zero, await each result, then use `nextSample` for the following chunk. Send 480-sample chunks for the quickest detection at the service's 30 ms frame size. One stream can be open at a time. Close the stream when the audio source ends. `completionThreshold` defaults to `0.85` and accepts `0.5` through `0.99`. `silenceTimeoutMs` defaults to `750` and accepts `400` through `3000`.
+Start at sample zero, await each result, then use `nextSample` for the following chunk. Send 480-sample chunks for the quickest detection at the service's 30 ms frame size. One stream can be open at a time. Finish the stream when the audio source ends. A stale cursor leaves the stream open for retry. A final partial frame contributes only the samples received. An active turn that meets the speech minimum ends with `endOfStream` and a null probability. `completionThreshold` defaults to `0.85` and accepts `0.5` through `0.99`. `silenceTimeoutMs` defaults to `750` and accepts `400` through `3000`.
 
 Each turn reports `startMs`, `speechEndMs`, `decisionMs`, `reason`, and `completionProbability`. All times are relative to the start of the PCM stream. A `semantic` result includes the model probability. A `silenceTimeout` result uses `null` for `completionProbability`. The difference between `decisionMs` and `speechEndMs` measures quiet audio observed by Silero. PCM arrival, IPC scheduling, and inference also contribute to actual end-to-end latency.
 
@@ -23,13 +24,14 @@ type Turn = {
   startMs: number;
   speechEndMs: number;
   decisionMs: number;
-  reason: 'semantic' | 'silenceTimeout';
+  reason: 'semantic' | 'silenceTimeout' | 'endOfStream';
   completionProbability: number | null;
 };
 
 async function observeTurns(chunks: AsyncIterable<Float32Array>, onTurn: (turn: Turn) => void) {
   const streamId = await invoke<string>('open_turn_detection');
   let startSample = 0;
+  let finished = false;
   try {
     for await (const samples of chunks) {
       const result = await invoke<{ nextSample: number; turns: Turn[] }>('push_turn_audio', {
@@ -40,8 +42,11 @@ async function observeTurns(chunks: AsyncIterable<Float32Array>, onTurn: (turn: 
       startSample = result.nextSample;
       result.turns.forEach(onTurn);
     }
+    const last = await invoke<{ turns: Turn[] }>('finish_turn_detection', { streamId, startSample });
+    finished = true;
+    last.turns.forEach(onTurn);
   } finally {
-    await invoke('close_turn_detection', { streamId });
+    if (!finished) await invoke('close_turn_detection', { streamId });
   }
 }
 ```

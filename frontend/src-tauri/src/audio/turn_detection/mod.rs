@@ -99,30 +99,55 @@ pub(crate) async fn push_turn_audio(
     {
         return Err("Send 1 to 1600 normalized mono samples at 16 kHz per call.".into());
     }
-    let detector = service
+    process(&service, stream_id, start_sample, Some(samples)).await
+}
+
+#[tauri::command]
+pub(crate) async fn finish_turn_detection(
+    service: State<'_, Service>,
+    stream_id: String,
+    start_sample: u64,
+) -> Result<TurnChunkResult, String> {
+    process(&service, stream_id, start_sample, None).await
+}
+
+async fn process(
+    service: &Service,
+    stream_id: String,
+    start_sample: u64,
+    samples: Option<Vec<f32>>,
+) -> Result<TurnChunkResult, String> {
+    let finishing = samples.is_none();
+    let mut detector = service
         .stream
         .lock()
         .await
         .as_ref()
         .filter(|stream| stream.id == stream_id)
-        .map(|stream| stream.detector.clone())
-        .ok_or("The turn detection stream is closed.")?;
-    let mut detector = detector
+        .ok_or("The turn detection stream is closed.")?
+        .detector
+        .clone()
         .try_lock_owned()
         .map_err(|_| "Wait for the previous audio chunk to finish.")?;
-    let result = tokio::task::spawn_blocking(move || detector.ingest(start_sample, &samples))
-        .await
-        .map_err(|_| "Turn detection audio processing failed.")??;
-    if !service
-        .stream
-        .lock()
-        .await
-        .as_ref()
-        .is_some_and(|stream| stream.id == stream_id)
-    {
+    // Keep the detector locked until the result is committed. A stale cursor
+    // leaves the stream available for a retry, and cancellation wins over work.
+    let (_detector, result) = tokio::task::spawn_blocking(move || {
+        let result = match samples {
+            Some(chunk) => detector.ingest(start_sample, &chunk),
+            None => detector.finish(start_sample),
+        };
+        (detector, result)
+    })
+    .await
+    .map_err(|_| "Turn detection audio processing failed.")?;
+    let mut active = service.stream.lock().await;
+    if !active.as_ref().is_some_and(|stream| stream.id == stream_id) {
         return Err("The turn detection stream is closed.".into());
     }
-    Ok(result)
+    if finishing && result.is_ok() {
+        active.take();
+    }
+    result
 }
 
 #[tauri::command]

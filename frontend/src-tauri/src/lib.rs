@@ -741,6 +741,7 @@ pub fn run() {
             audio::turn_detection::install_turn_detection_model,
             audio::turn_detection::open_turn_detection,
             audio::turn_detection::push_turn_audio,
+            audio::turn_detection::finish_turn_detection,
             audio::turn_detection::close_turn_detection,
             start_recording,
             stop_recording,
