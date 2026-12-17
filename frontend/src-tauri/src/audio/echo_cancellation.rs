@@ -10,6 +10,7 @@ const RENDER_TAIL_FRAMES: u8 = 30;
 /// render reference, and only the microphone stream is modified.
 pub(super) struct RecordingEchoCanceller {
     processor: AudioProcessing,
+    neural: Option<super::echo_neural::DoubleTalkGuard>,
     clock: super::echo_drift::RenderClock,
     render_output: [f32; FRAME_SAMPLES],
     mic_output: [f32; FRAME_SAMPLES],
@@ -17,7 +18,7 @@ pub(super) struct RecordingEchoCanceller {
 }
 
 impl RecordingEchoCanceller {
-    pub(super) fn new() -> Self {
+    pub(super) fn new() -> anyhow::Result<Self> {
         let stream = StreamConfig::new(SAMPLE_RATE, 1);
         let processor = AudioProcessing::builder()
             .config(Config {
@@ -27,13 +28,14 @@ impl RecordingEchoCanceller {
             .capture_config(stream)
             .render_config(stream)
             .build();
-        Self {
+        Ok(Self {
             processor,
+            neural: Some(super::echo_neural::DoubleTalkGuard::new()?),
             clock: super::echo_drift::RenderClock::new(),
             render_output: [0.0; FRAME_SAMPLES],
             mic_output: [0.0; FRAME_SAMPLES],
             render_tail: 0,
-        }
+        })
     }
 
     pub(super) fn process_window(
@@ -56,6 +58,12 @@ impl RecordingEchoCanceller {
                 .process_render_f32(&[&reference], &mut [&mut self.render_output])?;
             self.processor
                 .process_capture_f32(&[mic], &mut [&mut self.mic_output])?;
+            if let Some(guard) = &mut self.neural {
+                if let Err(error) = guard.process(mic, &reference, &mut self.mic_output) {
+                    log::warn!("Neural double-talk guard failed. Continuing with AEC3: {error}");
+                    self.neural = None;
+                }
+            }
             if self.render_tail > 0 && mic.iter().any(|&sample| sample != 0.0) {
                 mic.copy_from_slice(&self.mic_output);
             }
@@ -85,7 +93,7 @@ mod tests {
 
     #[test]
     fn preserves_missing_channels_and_partial_tail() {
-        let mut processor = RecordingEchoCanceller::new();
+        let mut processor = RecordingEchoCanceller::new().unwrap();
         let mut mic = vec![0.1; FRAME_SAMPLES + 7];
         processor
             .process_window(&mut mic, &[0.0; FRAME_SAMPLES])
@@ -124,15 +132,32 @@ mod tests {
             *sample += voice;
         }
 
-        let mut processor = RecordingEchoCanceller::new();
+        let mut processor = RecordingEchoCanceller::new().unwrap();
+        let mut times = Vec::with_capacity(mic.len() / FRAME_SAMPLES);
         let started = std::time::Instant::now();
         for (mic, render) in mic
-            .chunks_mut(60 * FRAME_SAMPLES)
-            .zip(render.chunks(60 * FRAME_SAMPLES))
+            .chunks_mut(FRAME_SAMPLES)
+            .zip(render.chunks(FRAME_SAMPLES))
         {
+            let frame_start = std::time::Instant::now();
             processor.process_window(mic, render).unwrap();
+            times.push(frame_start.elapsed());
         }
         let elapsed = started.elapsed();
+        assert!(processor.neural.is_some(), "DTLN failed during playback");
+        times.sort_unstable();
+        let p95 = times[times.len() * 95 / 100];
+        eprintln!(
+            "{} frame calls, p95 {p95:?}, p99 {:?}",
+            times.len(),
+            times[times.len() * 99 / 100]
+        );
+        if !cfg!(debug_assertions) {
+            assert!(
+                p95 < std::time::Duration::from_millis(10),
+                "AEC missed the 10 ms frame budget"
+            );
+        }
         let power = |samples: &[f32]| samples.iter().map(|v| v * v).sum::<f32>();
         let echo_only = 6 * rate..9 * rate;
         let erle = 10.0 * (power(&echo[echo_only.clone()]) / power(&mic[echo_only])).log10();
@@ -181,7 +206,7 @@ mod tests {
             }
             let power = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>();
             let input = power(&mic[n / 2..]);
-            let mut processor = RecordingEchoCanceller::new();
+            let mut processor = RecordingEchoCanceller::new().unwrap();
             for (near, far) in mic
                 .chunks_mut(60 * FRAME_SAMPLES)
                 .zip(render.chunks(60 * FRAME_SAMPLES))

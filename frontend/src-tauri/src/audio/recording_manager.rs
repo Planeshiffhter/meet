@@ -239,6 +239,16 @@ impl RecordingManager {
         let (transcription_sender, transcription_receiver) = mpsc::unbounded_channel::<AudioChunk>();
         let (recording_sender, recording_receiver) = mpsc::unbounded_channel::<AudioChunk>();
 
+        // Model verification and ONNX initialization must finish before
+        // recording starts. Disabled and single-input sessions do no work.
+        let echo_canceller = if echo_cancellation && microphone_device.is_some() && system_device.is_some() {
+            Some(tokio::task::spawn_blocking(super::echo_cancellation::RecordingEchoCanceller::new)
+                .await
+                .map_err(|_| anyhow::anyhow!("Could not initialize echo cancellation"))??)
+        } else {
+            None
+        };
+
         // Start recording state first
         self.state.start_recording()?;
 
@@ -273,7 +283,7 @@ impl RecordingManager {
             mic_kind,
             sys_name,
             sys_kind,
-            echo_cancellation && microphone_device.is_some() && system_device.is_some(),
+            echo_canceller,
         ) {
             self.state.stop_recording();
             return Err(RecordingStartError::TranscriptionRuntime(error));

@@ -184,15 +184,15 @@ struct PositionedAudio {
 
 impl AudioMixerRingBuffer {
     fn new(sample_rate: u32) -> Self {
-        // Use 50ms windows for mixing
+        // The existing mixer batches 600 ms of audio on each input.
         let window_ms = 600.0;
         let window_size_samples = (sample_rate as f32 * window_ms / 1000.0) as usize;
 
-        // CRITICAL FIX: Increase max buffer to 400ms for system audio stability
+        // Keep up to eight windows for system audio stability.
         // System audio (especially Core Audio on macOS) can have significant jitter
         // due to sample-by-sample streaming → batching → channel transmission
         // Accounts for: RNNoise buffering + Core Audio jitter + processing delays
-        let max_buffer_size = window_size_samples * 8;  // 400ms (was 200ms)
+        let max_buffer_size = window_size_samples * 8;
 
         info!("🔊 Ring buffer initialized: window={}ms ({} samples), max={}ms ({} samples)",
               window_ms, window_size_samples,
@@ -1089,7 +1089,7 @@ impl AudioPipeline {
                     // Multiple flush signals may be sent to ensure processing
                     if chunk.chunk_id >= u64::MAX - 10 {
                         info!("📥 Received FLUSH signal #{} - flushing VAD processor", u64::MAX - chunk.chunk_id);
-                        self.flush_remaining_audio()?;
+                        self.flush_remaining_audio().await?;
                         // Continue processing to handle any remaining chunks
                         continue;
                     }
@@ -1103,7 +1103,7 @@ impl AudioPipeline {
                         (chunk.timestamp * self.sample_rate as f64).round().max(0.0) as u64);
                     #[cfg(not(target_os = "linux"))]
                     self.ring_buffer.add_samples(chunk.device_type, chunk.data);
-                    self.mix_ready(false, chunk.timestamp);
+                    self.mix_ready(false, chunk.timestamp).await?;
 
                 }
                 Ok(None) => break,
@@ -1111,29 +1111,46 @@ impl AudioPipeline {
             }
         }
 
-        self.flush_remaining_audio()?;
+        self.flush_remaining_audio().await?;
         self.emit_log_summary(true);
         info!("VAD-driven audio pipeline ended");
         Ok(())
     }
 
-    fn mix_ready(&mut self, flush: bool, timestamp: f64) {
+    async fn mix_ready(&mut self, flush: bool, timestamp: f64) -> Result<()> {
         loop {
             #[cfg(target_os = "linux")]
             let window = self.ring_buffer.extract_aligned(flush);
             #[cfg(not(target_os = "linux"))]
             let window = { let _ = flush; self.ring_buffer.extract_window() };
-            let Some((mut mic, system)) = window else { break; };
+            let Some((mic, system)) = window else {
+                break;
+            };
             #[cfg(target_os = "linux")]
             let timestamp = { let _ = timestamp; (self.ring_buffer.position.unwrap() - mic.len() as u64) as f64 / self.sample_rate as f64 };
-            if let Some(canceller) = &mut self.echo_canceller {
-                if let Err(error) = canceller.process_window(&mut mic, &system) {
-                    warn!("Disabling recording echo cancellation after a processing error: {error}");
-                    self.echo_canceller = None;
-                }
-            }
+            let (mic, system) = if let Some(mut canceller) = self.echo_canceller.take() {
+                // Keep inference off the async executor. Await each window in order
+                // so a later flush cannot race or duplicate an earlier emission.
+                let (state, mic, system) = tokio::task::spawn_blocking(move || {
+                    let mut mic = mic;
+                    let state = match canceller.process_window(&mut mic, &system) {
+                        Ok(()) => Some(canceller),
+                        Err(error) => {
+                            warn!("Disabling recording echo cancellation after a processing error: {error}");
+                            None
+                        }
+                    };
+                    (state, mic, system)
+                })
+                .await?;
+                self.echo_canceller = state;
+                (mic, system)
+            } else {
+                (mic, system)
+            };
             self.emit_mixed_window(&mic, &system, timestamp);
         }
+        Ok(())
     }
 
     fn emit_mixed_window(&mut self, mic_window: &[f32], sys_window: &[f32], timestamp: f64) {
@@ -1186,9 +1203,9 @@ impl AudioPipeline {
         }
     }
 
-    fn flush_remaining_audio(&mut self) -> Result<()> {
+    async fn flush_remaining_audio(&mut self) -> Result<()> {
         #[cfg(target_os = "linux")]
-        self.mix_ready(true, 0.0);
+        self.mix_ready(true, 0.0).await?;
         match self.vad_processor.flush() {
             Ok(final_segments) => {
                 for segment in final_segments {
@@ -1252,7 +1269,7 @@ impl AudioPipelineManager {
     }
 
     /// Start the audio pipeline with device information for adaptive buffering
-    pub fn start(
+    pub(super) fn start(
         &mut self,
         state: Arc<RecordingState>,
         transcription_sender: mpsc::UnboundedSender<AudioChunk>,
@@ -1263,7 +1280,7 @@ impl AudioPipelineManager {
         mic_device_kind: super::device_detection::InputDeviceKind,
         system_device_name: String,
         system_device_kind: super::device_detection::InputDeviceKind,
-        echo_cancellation: bool,
+        echo_canceller: Option<RecordingEchoCanceller>,
     ) -> Result<()> {
         // Log device information for adaptive buffering
         info!("🎙️ Starting pipeline with device info:");
@@ -1291,8 +1308,8 @@ impl AudioPipelineManager {
         // CRITICAL FIX: Connect recording sender to receive pre-mixed audio
         // This ensures both mic AND system audio are captured in recordings
         pipeline.recording_sender_for_mixed = recording_sender;
-        if echo_cancellation && sample_rate == AEC_SAMPLE_RATE {
-            pipeline.echo_canceller = Some(RecordingEchoCanceller::new());
+        if sample_rate == AEC_SAMPLE_RATE {
+            pipeline.echo_canceller = echo_canceller;
         }
 
         let handle = tokio::spawn(async move {
@@ -1424,4 +1441,78 @@ mod policy_tests {
         // See #679 and #756.
         assert_eq!(VAD_REDEMPTION_TIME_MS, 500);
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[tokio::test]
+async fn echo_pipeline_flushes_both_outputs_in_order_without_padding_the_recording() {
+    use super::device_detection::InputDeviceKind;
+
+    let (input, receiver) = mpsc::unbounded_channel();
+    let (transcript, mut speech) = mpsc::unbounded_channel();
+    let (recording, mut saved) = mpsc::unbounded_channel();
+    let mut pipeline = AudioPipeline::new(
+        receiver,
+        transcript,
+        RecordingState::new(),
+        0,
+        48_000,
+        "microphone".into(),
+        InputDeviceKind::Unknown,
+        "system".into(),
+        InputDeviceKind::Unknown,
+    )
+    .unwrap();
+    pipeline.recording_sender_for_mixed = Some(recording);
+    pipeline.echo_canceller = Some(RecordingEchoCanceller::new().unwrap());
+    // Synthetic eSpeak NG speech at 16 kHz, plus a deliberately partial final frame.
+    let mut far: Vec<f32> = include_bytes!("../../tests/fixtures/echo/speech.pcm")
+        .chunks_exact(2)
+        .flat_map(|b| [i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0; 3])
+        .collect();
+    far.extend([0.0; 48_007]);
+    let mut near = vec![0.0; far.len()];
+    for (out, sample) in near[2_400..].iter_mut().zip(&far) {
+        *out = 0.4 * sample;
+    }
+    for i in (0..far.len()).step_by(4800) {
+        let end = (i + 4800).min(far.len());
+        for (device_type, samples) in [(DeviceType::System, &far), (DeviceType::Microphone, &near)]
+        {
+            input
+                .send(AudioChunk {
+                    data: samples[i..end].to_vec(),
+                    sample_rate: 48_000,
+                    timestamp: i as f64 / 48_000.0,
+                    chunk_id: i as u64,
+                    device_type,
+                })
+                .unwrap();
+        }
+    }
+    drop(input);
+    pipeline.run().await.unwrap();
+    let mut mixed = Vec::new();
+    while let Some(chunk) = saved.recv().await {
+        assert_eq!(chunk.sample_rate, 48_000);
+        assert_eq!(chunk.timestamp, mixed.len() as f64 / 48_000.0);
+        mixed.extend(chunk.data);
+    }
+    assert_eq!(mixed.len(), far.len());
+    let residual: f32 = mixed.iter().zip(&far).map(|(a, b)| (a - b).powi(2)).sum();
+    let raw: f32 = near.iter().map(|v| v * v).sum();
+    assert!(
+        residual < raw,
+        "AEC failed to reduce echo in the actual recording"
+    );
+    let mut samples = 0;
+    while let Some(chunk) = speech.recv().await {
+        assert_eq!(chunk.sample_rate, 16_000);
+        assert!(chunk.data.iter().any(|v| v.abs() > 0.001));
+        samples += chunk.data.len();
+    }
+    assert!(
+        samples > 16_000,
+        "expected at least a second of real VAD output"
+    );
 }

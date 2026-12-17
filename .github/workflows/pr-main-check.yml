@@ -162,7 +162,7 @@ jobs:
       - name: Check native application
         run: cargo check --locked -p meetily --lib
       - name: Run recording echo cancellation tests
-        run: cargo test --locked -p meetily --lib audio::echo_cancellation::tests -- --test-threads=1
+        run: cargo test --locked -p meetily --lib audio::echo_ audio::pipeline::echo_pipeline_ -- --test-threads=1
       - name: Run deterministic audio decoder unit tests
         run: cargo test --locked -p meetily --lib audio::decoder::tests -- --test-threads=1
       - name: Run meeting export validation tests
