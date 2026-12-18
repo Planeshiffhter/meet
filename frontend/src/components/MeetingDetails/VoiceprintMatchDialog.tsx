@@ -2,9 +2,16 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { type FormEvent, useEffect, useId, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { VOICEPRINTS_CHANGED, type VoiceprintStatus, type VoiceprintMatchBatch } from '@/lib/voiceprints';
 
@@ -14,7 +21,12 @@ interface VoiceprintMatchDialogProps {
   onSuggestions: (suggestions: Map<string, string>) => void;
 }
 
-export function VoiceprintMatchDialog({ meetingId, suggestionCount, onSuggestions }: VoiceprintMatchDialogProps) {
+export function VoiceprintMatchDialog({
+  meetingId,
+  suggestionCount,
+  onSuggestions,
+}: VoiceprintMatchDialogProps) {
+  const passwordId = useId();
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<VoiceprintStatus>();
   const [passphrase, setPassphrase] = useState('');
@@ -41,7 +53,7 @@ export function VoiceprintMatchDialog({ meetingId, suggestionCount, onSuggestion
     return () => {
       active = false;
       request.current += 1;
-      void subscription.then(unlisten => unlisten()).catch(() => {});
+      void subscription.then((unlisten) => unlisten()).catch(() => {});
     };
   }, [onSuggestions]);
 
@@ -49,9 +61,15 @@ export function VoiceprintMatchDialog({ meetingId, suggestionCount, onSuggestion
     if (!open) return;
     let active = true;
     void invoke<VoiceprintStatus>('voiceprint_status')
-      .then(value => { if (active) setStatus(value); })
-      .catch(reason => { if (active) setError(String(reason)); });
-    return () => { active = false; };
+      .then((value) => {
+        if (active) setStatus(value);
+      })
+      .catch((reason) => {
+        if (active) setError(String(reason));
+      });
+    return () => {
+      active = false;
+    };
   }, [open]);
 
   function changeOpen(next: boolean) {
@@ -85,7 +103,10 @@ export function VoiceprintMatchDialog({ meetingId, suggestionCount, onSuggestion
       for (let start = 0; start < ids.length; start += status.batchSize) {
         const segmentIds = ids.slice(start, start + status.batchSize);
         const batch = await invoke<VoiceprintMatchBatch>('match_voiceprints', {
-          meetingId, segmentIds, passphrase: password, confirmed,
+          meetingId,
+          segmentIds,
+          passphrase: password,
+          confirmed,
         });
         if (request.current !== current) return;
         for (const item of batch.suggestions) suggestions.set(item.segmentId, item.name);
@@ -93,9 +114,11 @@ export function VoiceprintMatchDialog({ meetingId, suggestionCount, onSuggestion
         setProcessed(start + segmentIds.length);
       }
       onSuggestions(suggestions);
-      setResult(analyzed === 0
-        ? 'No usable speech was found in the meeting excerpts.'
-        : `Suggested names for ${suggestions.size} of ${analyzed} analyzed segments.`);
+      setResult(
+        analyzed === 0
+          ? 'No usable speech was found in the meeting excerpts.'
+          : `Suggested names for ${suggestions.size} of ${analyzed} analyzed segments.`,
+      );
       changeOpen(false);
     } catch (reason) {
       if (request.current === current) setError(String(reason));
@@ -106,38 +129,83 @@ export function VoiceprintMatchDialog({ meetingId, suggestionCount, onSuggestion
 
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2">
-      <Button size="sm" variant="outline" onClick={() => changeOpen(true)}>Match enrolled speakers</Button>
-      {result && <p role="status" className="text-xs text-gray-600">{result}</p>}
+      <Button size="sm" variant="outline" onClick={() => changeOpen(true)}>
+        Match enrolled speakers
+      </Button>
+      {result && <output className="text-xs text-gray-600">{result}</output>}
       {suggestionCount > 0 && (
-        <Button size="sm" variant="ghost" onClick={() => { onSuggestions(new Map()); setResult(''); }}>Clear suggestions</Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => {
+            onSuggestions(new Map());
+            setResult('');
+          }}
+        >
+          Clear suggestions
+        </Button>
       )}
       <Dialog open={open} onOpenChange={changeOpen}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Match Enrolled Speakers</DialogTitle>
             <DialogDescription>
-              Analyze excerpts from all timestamped segments of at least two seconds in this meeting on this device. Suggested names appear in this view until you clear them or leave the meeting.
+              Analyze excerpts from all timestamped segments of at least two seconds in this meeting on this
+              device. Suggested names appear in this view until you clear them or leave the meeting.
             </DialogDescription>
           </DialogHeader>
-          {!status && !error && <p role="status" className="text-sm text-gray-600">Checking voice profile settings…</p>}
-          {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+          {!status && !error && (
+            <output className="text-sm text-gray-600">Checking voice profile settings…</output>
+          )}
+          {error && (
+            <p role="alert" className="text-sm text-red-700">
+              {error}
+            </p>
+          )}
           {status && (!status.enabled || !status.modelInstalled) && (
-            <p className="text-sm text-gray-700">Enable Voice Profiles, download the speaker models, and enroll in Transcript settings.</p>
+            <p className="text-sm text-gray-700">
+              Enable Voice Profiles, download the speaker models, and enroll in Transcript settings.
+            </p>
           )}
           {status?.enabled && status.modelInstalled && (
             <form onSubmit={match} className="space-y-4">
-              <label className="block space-y-1 text-sm font-medium">
+              <label htmlFor={passwordId} className="block space-y-1 text-sm font-medium">
                 Vault passphrase
-                <Input type="password" required minLength={12} maxLength={256} autoComplete="current-password" value={passphrase} onChange={event => setPassphrase(event.target.value)} disabled={processed !== undefined} />
+                <Input
+                  id={passwordId}
+                  type="password"
+                  required
+                  minLength={12}
+                  maxLength={256}
+                  autoComplete="current-password"
+                  value={passphrase}
+                  onChange={(event) => setPassphrase(event.target.value)}
+                  disabled={processed !== undefined}
+                />
               </label>
               <label className="flex items-start gap-2 text-sm">
-                <input type="checkbox" required className="mt-1" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} disabled={processed !== undefined} />
+                <input
+                  type="checkbox"
+                  required
+                  className="mt-1"
+                  checked={confirmed}
+                  onChange={(event) => setConfirmed(event.target.checked)}
+                  disabled={processed !== undefined}
+                />
                 <span>I have permission to match voices in this recording.</span>
               </label>
-              {processed !== undefined && <p role="status" className="text-sm text-gray-600">{total === undefined ? 'Finding excerpts…' : `Checked ${processed} of ${total} excerpts…`}</p>}
+              {processed !== undefined && (
+                <output className="text-sm text-gray-600">
+                  {total === undefined ? 'Finding excerpts…' : `Checked ${processed} of ${total} excerpts…`}
+                </output>
+              )}
               <DialogFooter>
-                <Button variant="outline" type="button" onClick={() => changeOpen(false)}>Cancel</Button>
-                <Button type="submit" disabled={processed !== undefined || !confirmed}>Suggest speaker names</Button>
+                <Button variant="outline" type="button" onClick={() => changeOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" disabled={processed !== undefined || !confirmed}>
+                  Suggest speaker names
+                </Button>
               </DialogFooter>
             </form>
           )}

@@ -2,13 +2,22 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { VOICEPRINTS_CHANGED, type VoiceprintStatus, type VoiceProfile } from '@/lib/voiceprints';
 
-type Action = { kind: 'enable' | 'unlock' | 'enroll' | 'disable' } | { kind: 'delete'; profile: VoiceProfile };
+type Action =
+  | { kind: 'enable' | 'unlock' | 'enroll' | 'disable' }
+  | { kind: 'delete'; profile: VoiceProfile };
 
 const actionTitles = {
   enable: 'Enable voice profiles',
@@ -19,6 +28,9 @@ const actionTitles = {
 };
 
 export function VoiceprintSettings() {
+  const id = useId();
+  const revision = useRef(0);
+  const statusRequest = useRef(0);
   const [status, setStatus] = useState<VoiceprintStatus>();
   const [profiles, setProfiles] = useState<VoiceProfile[]>();
   const [action, setAction] = useState<Action>();
@@ -34,34 +46,52 @@ export function VoiceprintSettings() {
   const [confirmed, setConfirmed] = useState(false);
 
   const refreshStatus = useCallback(async () => {
+    const request = ++statusRequest.current;
     setStatusError('');
     try {
-      setStatus(await invoke<VoiceprintStatus>('voiceprint_status'));
+      const next = await invoke<VoiceprintStatus>('voiceprint_status');
+      if (statusRequest.current === request) setStatus(next);
     } catch (error) {
-      setStatusError(String(error));
+      if (statusRequest.current === request) setStatusError(String(error));
     }
   }, []);
 
-  useEffect(() => {
-    void refreshStatus();
-    const subscription = listen(VOICEPRINTS_CHANGED, () => {
-      setProfiles(undefined);
-      void refreshStatus();
-    });
-    void subscription.catch(() => {});
-    return () => { void subscription.then(unlisten => unlisten()).catch(() => {}); };
-  }, [refreshStatus]);
-
-  function clearForm() {
+  const clearForm = useCallback(() => {
     setPassphrase('');
     setRepeat('');
     setName('');
     setSignature('');
     setConfirmed(false);
     setFormError('');
-  }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void refreshStatus();
+    const subscription = listen(VOICEPRINTS_CHANGED, () => {
+      if (!active) return;
+      // Native revision checks end at the IPC boundary. An unlock reply
+      // already in transit must not repopulate identities after revocation.
+      revision.current++;
+      setProfiles(undefined);
+      setAction(undefined);
+      setMessage('');
+      clearForm();
+      void refreshStatus();
+    });
+    void subscription.catch(() => {
+      if (active) setStatusError('Cannot monitor voice profile changes. Reopen settings and retry.');
+    });
+    return () => {
+      active = false;
+      revision.current++;
+      statusRequest.current++;
+      void subscription.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, [clearForm, refreshStatus]);
 
   function openForm(next: Action) {
+    if (pending) return;
     clearForm();
     setAction(next);
   }
@@ -86,6 +116,11 @@ export function VoiceprintSettings() {
       setFormError('The passphrases do not match.');
       return;
     }
+    if (action.kind === 'enroll' && !confirmed) {
+      setFormError('Confirm consent before choosing audio.');
+      return;
+    }
+    const request = revision.current;
     setPending(true);
     setFormError('');
     setMessage('');
@@ -96,14 +131,20 @@ export function VoiceprintSettings() {
           setMessage('Voice profiles enabled.');
           await refreshStatus();
           break;
-        case 'unlock':
-          setProfiles(await invoke<VoiceProfile[]>('list_voiceprints', { passphrase }));
+        case 'unlock': {
+          const current = await invoke<VoiceProfile[]>('list_voiceprints', { passphrase });
+          if (request === revision.current) setProfiles(current);
           break;
+        }
         case 'enroll': {
           const profile = await invoke<VoiceProfile | null>('enroll_voiceprint', {
-            passphrase, name, signature, confirmed, consentVersion: status.consentVersion,
+            passphrase,
+            name,
+            signature,
+            confirmed,
+            consentVersion: status.consentVersion,
           });
-          if (profile) setMessage(`Enrolled ${profile.name}.`);
+          if (profile && request === revision.current) setMessage(`Enrolled ${profile.name}.`);
           break;
         }
         case 'delete':
@@ -132,101 +173,207 @@ export function VoiceprintSettings() {
   return (
     <section className="mt-6 space-y-3 rounded-lg border p-4" aria-labelledby="voice-profile-heading">
       <div>
-        <h3 id="voice-profile-heading" className="font-medium">Voice Profiles</h3>
+        <h3 id="voice-profile-heading" className="font-medium">
+          Voice Profiles
+        </h3>
         <p className="text-sm text-gray-600">
-          Enroll your voice to suggest your name on saved meeting transcripts. Profiles are optional and encrypted on this device.
+          Enroll your voice to suggest your name on saved meeting transcripts. Profiles are optional and
+          encrypted on this device.
         </p>
       </div>
-      {statusError && <p role="alert" className="text-sm text-red-700">{statusError}</p>}
-      {message && <p role="status" className="text-sm text-gray-700">{message}</p>}
-      {!status && statusError && <Button variant="outline" size="sm" onClick={() => void refreshStatus()}>Retry</Button>}
-      {!status && !statusError && <p role="status" className="text-sm text-gray-500">Loading voice profiles…</p>}
+      {statusError && (
+        <p role="alert" className="text-sm text-red-700">
+          {statusError}
+        </p>
+      )}
+      {message && <output className="text-sm text-gray-700">{message}</output>}
+      {!status && statusError && (
+        <Button variant="outline" size="sm" onClick={() => void refreshStatus()}>
+          Retry
+        </Button>
+      )}
+      {!status && !statusError && <output className="text-sm text-gray-500">Loading voice profiles…</output>}
       {status && !status.enabled && (
-        <Button size="sm" onClick={() => openForm({ kind: 'enable' })}>Enable voice profiles</Button>
+        <Button size="sm" onClick={() => openForm({ kind: 'enable' })}>
+          Enable voice profiles
+        </Button>
       )}
       {status?.enabled && (
         <>
           {!status.modelInstalled && (
             <div className="space-y-2">
-              <p className="text-sm text-gray-600">Download ECAPA-TDNN and WeSpeaker once to match voices offline (105 MiB total).</p>
+              <p className="text-sm text-gray-600">
+                Download ECAPA-TDNN and WeSpeaker once to match voices offline (105 MiB total).
+              </p>
               <Button variant="outline" size="sm" disabled={installing} onClick={() => void installModel()}>
                 {installing ? 'Downloading…' : 'Download speaker models'}
               </Button>
             </div>
           )}
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" disabled={!status.modelInstalled} onClick={() => openForm({ kind: 'enroll' })}>Enroll your voice</Button>
+            <Button size="sm" disabled={!status.modelInstalled} onClick={() => openForm({ kind: 'enroll' })}>
+              Enroll your voice
+            </Button>
             {profiles ? (
-              <Button variant="outline" size="sm" onClick={() => setProfiles(undefined)}>Lock profile list</Button>
+              <Button variant="outline" size="sm" onClick={() => setProfiles(undefined)}>
+                Lock profile list
+              </Button>
             ) : (
-              <Button variant="outline" size="sm" onClick={() => openForm({ kind: 'unlock' })}>Unlock profile list</Button>
+              <Button variant="outline" size="sm" onClick={() => openForm({ kind: 'unlock' })}>
+                Unlock profile list
+              </Button>
             )}
-            <Button variant="outline" size="sm" onClick={() => openForm({ kind: 'disable' })}>Disable and delete profiles</Button>
+            <Button variant="outline" size="sm" onClick={() => openForm({ kind: 'disable' })}>
+              Disable and delete profiles
+            </Button>
           </div>
-          {profiles && (profiles.length === 0 ? <p className="text-sm text-gray-600">No enrolled voices.</p> : (
-            <ul className="divide-y rounded-md border">
-              {profiles.map(profile => (
-                <li key={profile.id} className="flex items-center justify-between gap-4 p-2">
-                  <span className="min-w-0 break-all text-sm">{profile.name}</span>
-                  <Button variant="ghost" size="sm" aria-label={`Delete voice profile for ${profile.name}`} onClick={() => openForm({ kind: 'delete', profile })}>
-                    Delete
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          ))}
+          {profiles &&
+            (profiles.length === 0 ? (
+              <p className="text-sm text-gray-600">No enrolled voices.</p>
+            ) : (
+              <ul className="divide-y rounded-md border">
+                {profiles.map((profile) => (
+                  <li key={profile.id} className="flex items-center justify-between gap-4 p-2">
+                    <span className="min-w-0 break-all text-sm">{profile.name}</span>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label={`Delete voice profile for ${profile.name}`}
+                      onClick={() => openForm({ kind: 'delete', profile })}
+                    >
+                      Delete
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            ))}
         </>
       )}
 
-      <Dialog open={!!action} onOpenChange={open => {
-        if (!open && !pending) { setAction(undefined); clearForm(); }
-      }}>
+      <Dialog
+        open={!!action}
+        onOpenChange={(open) => {
+          if (!open && !pending) {
+            setAction(undefined);
+            clearForm();
+          }
+        }}
+      >
         {action && status && (
           <DialogContent className="max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>{actionTitles[action.kind]}</DialogTitle>
               <DialogDescription>
-                {action.kind === 'enable' && 'Create a passphrase to encrypt voice profiles. If you lose it, you can delete the vault and start again.'}
+                {action.kind === 'enable' &&
+                  'Create a passphrase to encrypt voice profiles. If you lose it, you can delete the vault and start again.'}
                 {action.kind === 'unlock' && 'Enter your passphrase to view or remove enrolled profiles.'}
-                {action.kind === 'enroll' && 'Choose a local clip that starts with at least two seconds of your voice alone. Meet analyzes up to its first four seconds.'}
-                {action.kind === 'delete' && `Remove the voiceprint and signed consent for ${action.profile.name}.`}
-                {action.kind === 'disable' && 'This deletes every enrolled voiceprint and its consent record from Meet’s active vault.'}
+                {action.kind === 'enroll' &&
+                  'Choose a local clip that starts with at least two seconds of your voice alone. Meet analyzes up to its first four seconds.'}
+                {action.kind === 'delete' &&
+                  `Remove the voiceprint and signed consent for ${action.profile.name}.`}
+                {action.kind === 'disable' &&
+                  'This deletes every enrolled voiceprint and its consent record from Meet’s active vault.'}
               </DialogDescription>
             </DialogHeader>
             <form onSubmit={submit} className="space-y-4">
               {action.kind === 'enroll' && (
                 <>
-                  <label className="block space-y-1 text-sm font-medium">
+                  <label htmlFor={`${id}-name`} className="block space-y-1 text-sm font-medium">
                     Display name
-                    <Input required maxLength={80} autoComplete="off" value={name} onChange={event => setName(event.target.value)} disabled={pending} />
+                    <Input
+                      id={`${id}-name`}
+                      required
+                      maxLength={80}
+                      autoComplete="off"
+                      value={name}
+                      onChange={(event) => setName(event.target.value)}
+                      disabled={pending}
+                    />
                   </label>
                   <label className="flex items-start gap-2 rounded-md border p-3 text-sm">
-                    <input type="checkbox" className="mt-1" required checked={confirmed} onChange={event => setConfirmed(event.target.checked)} disabled={pending} />
+                    <input
+                      type="checkbox"
+                      className="mt-1"
+                      required
+                      checked={confirmed}
+                      onChange={(event) => setConfirmed(event.target.checked)}
+                      disabled={pending}
+                    />
                     <span>{status.consent}</span>
                   </label>
-                  <label className="block space-y-1 text-sm font-medium">
+                  <label htmlFor={`${id}-signature`} className="block space-y-1 text-sm font-medium">
                     Type your name to sign
-                    <Input required maxLength={80} autoComplete="off" value={signature} onChange={event => setSignature(event.target.value)} disabled={pending} />
+                    <Input
+                      id={`${id}-signature`}
+                      required
+                      maxLength={80}
+                      autoComplete="off"
+                      value={signature}
+                      onChange={(event) => setSignature(event.target.value)}
+                      disabled={pending}
+                    />
                   </label>
                 </>
               )}
               {action.kind !== 'disable' && (
-                <label className="block space-y-1 text-sm font-medium">
+                <label htmlFor={`${id}-passphrase`} className="block space-y-1 text-sm font-medium">
                   Vault passphrase
-                  <Input type="password" required minLength={12} maxLength={256} autoComplete={action.kind === 'enable' ? 'new-password' : 'current-password'} value={passphrase} onChange={event => setPassphrase(event.target.value)} disabled={pending} />
+                  <Input
+                    id={`${id}-passphrase`}
+                    type="password"
+                    required
+                    minLength={12}
+                    maxLength={256}
+                    autoComplete={action.kind === 'enable' ? 'new-password' : 'current-password'}
+                    value={passphrase}
+                    onChange={(event) => setPassphrase(event.target.value)}
+                    disabled={pending}
+                  />
                 </label>
               )}
               {action.kind === 'enable' && (
-                <label className="block space-y-1 text-sm font-medium">
+                <label htmlFor={`${id}-repeat`} className="block space-y-1 text-sm font-medium">
                   Confirm passphrase
-                  <Input type="password" required minLength={12} maxLength={256} autoComplete="new-password" value={repeat} onChange={event => setRepeat(event.target.value)} disabled={pending} />
+                  <Input
+                    id={`${id}-repeat`}
+                    type="password"
+                    required
+                    minLength={12}
+                    maxLength={256}
+                    autoComplete="new-password"
+                    value={repeat}
+                    onChange={(event) => setRepeat(event.target.value)}
+                    disabled={pending}
+                  />
                 </label>
               )}
-              {formError && <p role="alert" className="text-sm text-red-700">{formError}</p>}
+              {formError && (
+                <p role="alert" className="text-sm text-red-700">
+                  {formError}
+                </p>
+              )}
               <DialogFooter>
-                <Button type="button" variant="outline" disabled={pending} onClick={() => { setAction(undefined); clearForm(); }}>Cancel</Button>
-                <Button type="submit" disabled={pending} variant={action.kind === 'delete' || action.kind === 'disable' ? 'destructive' : 'default'}>
-                  {pending ? 'Working…' : action.kind === 'enroll' ? 'Choose audio and enroll' : actionTitles[action.kind]}
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={pending}
+                  onClick={() => {
+                    setAction(undefined);
+                    clearForm();
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={pending}
+                  variant={action.kind === 'delete' || action.kind === 'disable' ? 'destructive' : 'default'}
+                >
+                  {pending
+                    ? 'Working…'
+                    : action.kind === 'enroll'
+                      ? 'Choose audio and enroll'
+                      : actionTitles[action.kind]}
                 </Button>
               </DialogFooter>
             </form>

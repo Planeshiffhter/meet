@@ -505,8 +505,8 @@ mod tests {
         assert!(decoded.iter().all(|value| value.is_finite()));
     }
 
+    #[cfg(feature = "voiceprints-model-tests")]
     #[test]
-    #[ignore = "requires a verified model and synthetic voice fixtures from MEET_VOICEPRINT_TEST_DIR"]
     fn pinned_model_matches_a_returning_synthetic_voice_and_rejects_another() {
         let fixture = PathBuf::from(std::env::var_os("MEET_VOICEPRINT_TEST_DIR").unwrap());
         let mut model = model::SpeakerModel::open(&fixture.join(model::MODEL_FILE)).unwrap();

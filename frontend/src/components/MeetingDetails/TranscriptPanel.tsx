@@ -1,6 +1,6 @@
-"use client";
+'use client';
 
-import { Transcript, TranscriptSegmentData } from '@/types';
+import type { Transcript, TranscriptSegmentData } from '@/types';
 import { TranscriptSourceExcerpt } from './TranscriptSourceExcerpt';
 import { VirtualizedTranscriptView } from '@/components/VirtualizedTranscriptView';
 import { TranscriptButtonGroup } from './TranscriptButtonGroup';
@@ -54,11 +54,17 @@ export function TranscriptPanel({
   meetingFolderPath,
   onRefetchTranscripts,
 }: TranscriptPanelProps) {
-  const [speakerSuggestions, setSpeakerSuggestions] = useState<{ meetingId?: string; labels: Map<string, string> }>();
+  const [speakerSuggestions, setSpeakerSuggestions] = useState<{
+    meetingId?: string;
+    labels: Map<string, string>;
+  }>();
   const labels = speakerSuggestions?.meetingId === meetingId ? speakerSuggestions?.labels : undefined;
-  const updateSuggestions = useCallback((labels: Map<string, string>) => {
-    setSpeakerSuggestions({ meetingId, labels });
-  }, [meetingId]);
+  const updateSuggestions = useCallback(
+    (labels: Map<string, string>) => {
+      setSpeakerSuggestions({ meetingId, labels });
+    },
+    [meetingId],
+  );
 
   // Convert transcripts to segments if pagination is not used but we want virtualization
   const convertedSegments = useMemo(() => {
@@ -66,7 +72,7 @@ export function TranscriptPanel({
       return segments;
     }
     // Convert transcripts to segments for virtualization
-    return transcripts.map(t => ({
+    return transcripts.map((t) => ({
       id: t.id,
       timestamp: t.audio_start_time ?? 0,
       endTime: t.audio_end_time,
@@ -80,7 +86,9 @@ export function TranscriptPanel({
       {/* Title area */}
       <div className="p-4 border-b border-gray-200">
         <TranscriptButtonGroup
-          transcriptCount={usePagination ? (totalCount ?? convertedSegments.length) : (transcripts?.length || 0)}
+          transcriptCount={
+            usePagination ? (totalCount ?? convertedSegments.length) : transcripts?.length || 0
+          }
           onCopyTranscript={onCopyTranscript}
           onOpenMeetingFolder={onOpenMeetingFolder}
           meetingId={meetingId}
