@@ -73,7 +73,10 @@ impl SmartTurn {
     pub(super) fn open(path: &Path) -> Result<Self> {
         crate::ensure_onnx_runtime_available()?;
         let bytes = read_model(path)?;
+        // The default AVX2 U8S8 path can saturate its intermediate sums.
+        // Request the accurate quantized path on non-VNNI x86 CPUs as well.
         let session = Session::builder()?
+            .with_config_entry("session.x64quantprecision", "1")?
             .with_intra_threads(std::thread::available_parallelism().map_or(1, |n| n.get().min(2)))?
             .with_optimization_level(GraphOptimizationLevel::Level3)?
             .commit_from_memory(&bytes)?;
@@ -107,9 +110,9 @@ fn scoring_context(samples: &[f32]) -> &[f32] {
     let Some(last) = samples.iter().rposition(|v| v.abs() > QUIET) else {
         return samples;
     };
-    // Keep a full log-mel hop after the signal. Additional silence varies
-    // with capture buffering and can drive the model toward either extreme.
-    let end = (last + 1 + HOP).min(samples.len());
+    // Right-align the last audible sample, including when the buffer ends
+    // mid-hop. The amount of captured silence must not move FFT boundaries.
+    let end = last + 1;
     let mut quiet = 0;
     for i in (0..last).rev() {
         if samples[i].abs() > QUIET {
@@ -264,7 +267,10 @@ mod tests {
         let mut with_pause = audio.clone();
         with_pause.extend([0.0; 1600]);
         let context = scoring_context(&with_pause);
-        assert_eq!(context, &with_pause[7680..12800 + HOP]);
+        assert_eq!(context, &with_pause[7680..12800]);
+        for trailing in [0, 1, HOP - 1, HOP, HOP + 1, 480, 960] {
+            assert_eq!(scoring_context(&with_pause[..12800 + trailing]), context);
+        }
         let mut longer = with_pause.clone();
         longer.extend([0.0; 3200]);
         assert_eq!(scoring_context(&longer), context);
@@ -300,7 +306,7 @@ mod tests {
             eprintln!("{stem} {probability:.3} in {:?}", started.elapsed());
             probability
         };
-        assert!(predict("finished") >= 0.5);
+        assert!(predict("finished") >= super::super::detector::DEFAULT_COMPLETION_THRESHOLD);
         assert!(predict("unfinished") < 0.5);
     }
 }

@@ -11,6 +11,7 @@ pub(super) const MAX_CHUNK_SAMPLES: usize = SAMPLE_RATE / 10;
 const MIN_VOICED_FRAMES: u64 = 4;
 const PRE_ROLL_SAMPLES: usize = 4 * FRAME_SAMPLES;
 const FIRST_CHECK_FRAMES: u64 = 2;
+pub(super) const DEFAULT_COMPLETION_THRESHOLD: f32 = 0.85;
 
 // The text/intent provider can veto an early cut. It can never manufacture
 // one or override the acoustic threshold. No transcript is sent or stored.
@@ -32,7 +33,7 @@ pub(crate) struct TurnOptions {
 impl Default for TurnOptions {
     fn default() -> Self {
         Self {
-            completion_threshold: 0.85,
+            completion_threshold: DEFAULT_COMPLETION_THRESHOLD,
             silence_timeout_ms: 750,
         }
     }
@@ -444,7 +445,8 @@ mod tests {
         assert_eq!(held.reason, EndReason::SilenceTimeout);
         assert_eq!(held.decision_ms - held.speech_end_ms, 750);
         assert!(held.completion_probability.is_none());
-        assert_eq!(finished.reason, EndReason::Semantic);
+        assert_eq!(finished.reason, EndReason::Semantic, "{finished:?}");
+        assert!(finished.completion_probability.unwrap() >= DEFAULT_COMPLETION_THRESHOLD);
         assert_eq!(finished.decision_ms - finished.speech_end_ms, 60);
         assert_eq!(unfinished.reason, EndReason::SilenceTimeout);
         assert_eq!(unfinished.decision_ms - unfinished.speech_end_ms, 750);
