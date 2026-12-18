@@ -290,8 +290,8 @@ mod tests {
         assert!(mels.iter().all(|&value| value == -1.5));
     }
 
+    #[cfg(feature = "smart-turn-model-tests")]
     #[test]
-    #[ignore = "requires the pinned Smart Turn ONNX model and synthetic audio from MEET_TURN_TEST_DIR"]
     fn pinned_model_identifies_completed_and_unfinished_synthetic_speech() {
         let folder = std::path::PathBuf::from(std::env::var_os("MEET_TURN_TEST_DIR").unwrap());
         let mut model = SmartTurn::open(&folder.join(MODEL_FILE)).unwrap();

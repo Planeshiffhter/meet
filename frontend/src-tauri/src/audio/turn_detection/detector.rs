@@ -412,8 +412,8 @@ mod tests {
         assert!((0..30).all(|_| policy.advance(0.01) == FrameAction::Wait));
     }
 
+    #[cfg(feature = "smart-turn-model-tests")]
     #[test]
-    #[ignore = "requires the pinned Smart Turn ONNX model and synthetic fixtures from MEET_TURN_TEST_DIR"]
     fn silero_and_smart_turn_distinguish_a_completed_turn_from_a_hesitation() {
         let folder = std::path::PathBuf::from(std::env::var_os("MEET_TURN_TEST_DIR").unwrap());
         let check = |stem: &str, intent: TurnIntent| {

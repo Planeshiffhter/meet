@@ -23,7 +23,7 @@ b14eacb13e17c0c20589fc4a67e2857ac744d560dbdd6466f7742e567dfbea33  unfinished.f32
 CHECKSUMS
 )
 export MEET_TURN_TEST_DIR="$test_dir"
-cargo test --locked -p meetily --lib audio::turn_detection:: -- --include-ignored --nocapture --test-threads=1 2>&1 | tee "$test_dir/tests.log"
+cargo test --locked -p meetily --lib --features smart-turn-model-tests audio::turn_detection:: -- --nocapture --test-threads=1 2>&1 | tee "$test_dir/tests.log"
 grep -Eq 'test result: ok\. ([8-9]|[1-9][0-9]+) passed; 0 failed; 0 ignored;' "$test_dir/tests.log"
 for test_name in pinned_model_identifies_completed_and_unfinished_synthetic_speech silero_and_smart_turn_distinguish_a_completed_turn_from_a_hesitation; do
   grep -Fq "::$test_name ..." "$test_dir/tests.log"
