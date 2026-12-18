@@ -29,6 +29,12 @@ The [test inventory](../.github/quality/expected-tests.json) lists required pass
 
 Treat test renames, expected-value edits, fixture changes, test configuration, build scripts, manifests, workflow edits and coverage floors as changes to the verification contract. Supply a before-and-after failure demonstration and obtain independent review of the submitted commit. Never delete an inventory entry to make a failure disappear.
 
+### Required real-model checks
+
+Keep the default Rust suite usable offline. When a test needs separate weights, declare a dedicated Cargo feature with a name ending in `-model-tests` in the desktop manifest. In the test module place `#[cfg(feature = "speech-model-tests")]` immediately before `#[test]` and the test function, using the actual feature name. Never mark a new regression ignored. Provide the corresponding `scripts/verify-speech.sh` for this example. It must verify every weight and fixture against pinned hashes, enable the feature, invoke the real decoder, fail on errors and require the named cases with zero skips. Document the offline fixture directory. Keep all model weights and private data out of Git.
+
+Run `python3 .github/quality/native.py` to execute the full suite and each declared model build. The runner checks the reported names independently of the script. Missing commands, undeclared cases, empty features and missing or ignored cases fail verification. Review changes to both the feature declarations and their test code. A new model integration also needs the ordinary unit, error and compatibility tests.
+
 ## Additional checks by feature
 
 | When affected | Required evidence |

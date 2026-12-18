@@ -9,6 +9,7 @@ import advisories
 import check
 import frontend
 import integrity
+import models
 import native
 
 
@@ -151,6 +152,40 @@ class VerificationTests(unittest.TestCase):
         }
         """
         subprocess.run(["node", "-e", test], check=True)
+
+    def test_missing_model_command_feature_and_replaced_or_ignored_cases_fail(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "frontend/src-tauri"
+            (package / "src").mkdir(parents=True)
+            (root / "scripts").mkdir()
+            script = root / "scripts/verify-speech.sh"
+            manifest = package / "Cargo.toml"
+            manifest.write_text("[features]\nspeech-model-tests = []\n")
+            with self.assertRaisesRegex(ValueError, "empty"):
+                list(models.suites(root))
+            case = '#[cfg(feature = "speech-model-tests")]\n    #[test]\n    fn verifies_speech() {}'
+            (package / "src/speech.rs").write_text(case)
+            with self.assertRaisesRegex(ValueError, "Missing model verification script"):
+                list(models.suites(root))
+            script.write_text("exit 1\n")
+            self.assertEqual(list(models.suites(root)), [(script, {"verifies_speech"})])
+            from unittest.mock import patch
+            import subprocess
+            with patch.object(models, "suites", return_value=[(script, {"verifies_speech"})]), \
+                    self.assertRaises(subprocess.CalledProcessError):
+                models.run()
+            manifest.write_text("[features]\n")
+            with self.assertRaisesRegex(ValueError, "Undeclared"):
+                list(models.suites(root))
+        report = ("test speech::verifies_speech ... score 0.9\nok\n"
+                  "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 382 filtered out")
+        models.verify(report, {"verifies_speech"})
+        for bad in (report + "\n" + report, report.replace("verifies_speech", "unrelated"),
+                    report.replace("0 ignored", "1 ignored"), report.replace("1 passed", "2 passed"), ""):
+            with self.assertRaises(ValueError):
+                models.verify(bad, {"verifies_speech"})
 
     def test_empty_missing_or_skipped_native_suite_fails(self):
         valid = "test result: ok. 376 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"

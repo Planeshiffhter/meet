@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 
+import models
 from virtual_audio import exercise
 
 # A second, isolated invocation must exercise all but the hardware-only case.
@@ -73,6 +74,7 @@ def run():
                 if "3 passed; 0 failed; 0 ignored;" not in repeat.stdout:
                     raise ValueError("Concurrency checks missing")
             exercise(binary, IGNORES - {MANUAL})
+    models.run()
 
 
 if __name__ == "__main__":
