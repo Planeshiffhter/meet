@@ -2,7 +2,7 @@
 
 This document provides a quick overview of all available CI/CD workflows in this repository.
 
-**Note:** All workflows in this repository use **manual triggers only** (`workflow_dispatch`). There are no automatic triggers from push or pull request events.
+Core CI runs on pull requests to `main`, pushes to `main` and manual dispatch. The trusted policy runs on base-branch pull request events. Packaging and release entry points use manual dispatch. The shared build workflow is reusable.
 
 ## Workflow Files
 
@@ -232,7 +232,8 @@ Standalone (don't use build.yml):
     |-- build-windows.yml
     |-- build-linux.yml
     |-- build-devtest.yml
-    |-- pr-main-check.yml (validation only)
+    |-- pr-main-check.yml (Core CI and the aggregate quality gate)
+    |-- integrity.yml (trusted base policy for pull requests)
 ```
 
 ---

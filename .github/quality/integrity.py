@@ -19,14 +19,23 @@ DISABLE = re.compile(
     r"#\s*\[\s*(?:ignore|cfg_attr\(.*ignore)|\b(?:it|describe|test|suite)\s*\.\s*(?:only|skip|todo|fixme)\b"
     r"|\b(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(|@(?:unittest\.)?(?:skip|expectedFailure)"
     r"|\b(?:todo!|unimplemented!)\s*\(|\b(?:TODO|FIXME)\b|@ts-(?:ignore|nocheck)"
+    r"|\b(?:test|it|describe)\s*\.\s*(?:skipIf|runIf|fails|failing)\b|\bpytest\.(?:mark\.)?(?:skip|xfail)"
+    r"|\b(?:c8|istanbul|v8)\s+ignore\b|#\[\s*cfg\s*\(\s*(?:any\(\)|not\(test\))\s*\)\s*\]\s*#\[test\]"
     r"|(?:eslint-disable|biome-ignore|rustfmt::skip|gitleaks:allow)|#\s*\[allow\(clippy::"
-    r"|\bassert!\(\s*true\s*\)|expect\(true\)\.toBe\(true\)"
+    r"|\bassert!\s*\(\s*true\s*[,)]|\bexpect\s*\(\s*(true|false|null)\s*\)\s*\.to(?:Be|Equal)\(\s*\1\s*\)"
+    r"|\bassert_eq!\s*\(\s*(\w+)\s*,\s*\2\s*[,)]"
 )
 CONTROL = (".github/workflows/", ".github/quality/", ".github/CODEOWNERS",
            ".github/pull_request_template.md", ".github/verify-portable-ggml",
            "docs/verification.md", "AGENTS.md", "CONTRIBUTING.md", "frontend/biome.json",
            "frontend/tsconfig.json", "frontend/bunfig.toml", "frontend/next.config",
-           ".cargo/", ".gitleaks", ".gitattributes")
+           ".cargo/", ".gitleaks", ".gitattributes", ".github/actions/", ".github/scripts/",
+           "scripts/verify-", "frontend/.npmrc", "frontend/package.json", "frontend/src-tauri/build.rs",
+           "frontend/src-tauri/Cargo.toml", "Cargo.toml", "llama-helper/Cargo.toml",
+           "backend/requirements.txt", "frontend/pnpm-workspace.yaml", "frontend/.cargo/")
+RUST_TEST = re.compile(r"#\s*\[\s*(?:(?:tokio::)?test\b|cfg\s*\(\s*test\s*\))")
+RUST_CHECK = re.compile(r"^\s*(?:[\w:]+::)?(?:debug_)?assert(?:_eq|_ne|_matches)?!\s*\(")
+SCRIPT_CHECK = re.compile(r"^\s*(?:await\s+)?(?:expect\s*\(|assert(?:\.\w+)?\s*\(|assert\s+|self\.assert\w+\()")
 
 
 def evidence(body):
@@ -43,18 +52,22 @@ def evidence(body):
 def review_diff(changes):
     implementation = tests = False
     protected = set()
-    for path, added, removed in changes:
+    for path, added, removed, *metadata in changes:
+        # Deleting only an expected value from a multiline Rust assertion
+        # leaves its macro untouched. Use the base file to protect such edits.
+        old_test, new_assertions = metadata[0] if metadata else (False, added)
         is_test = bool(TEST.search(path))
         runtime = path.startswith(("frontend/src/", "frontend/src-tauri/", "llama-helper/src/", "backend/app/"))
-        if path.startswith(CONTROL):
+        if path.startswith(CONTROL) or old_test:
             protected.add(path)
         if runtime and not is_test:
             implementation = True
         if runtime or is_test:
-            if any(DISABLE.search(line) for line in added):
+            if DISABLE.search("\n".join(added)):
                 raise ValueError("New skip, suppression, placeholder or trivial assertion in " + path)
             if is_test or path.endswith(".rs"):
-                if any(re.search(r"\b(?:assert\w*|expect)\b", line) for line in added):
+                check = RUST_CHECK if path.endswith(".rs") else SCRIPT_CHECK
+                if any(check.search(line) for line in new_assertions):
                     tests = True
                 # Protect edits to existing tests, including multiline expected values.
                 if is_test and any(line.strip() for line in removed):
@@ -78,9 +91,32 @@ def changes(base, head=None):
             raise ValueError("Control characters in path")
         diff = git("--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv",
                    "--no-renames", "-U0", *refs, "--", path)
-        lines = diff.split("\n")
-        yield (path, [s[1:] for s in lines if s.startswith("+") and not s.startswith("+++ ")],
-               [s[1:] for s in lines if s.startswith("-") and not s.startswith("--- ")])
+        # Parse only diff hunks, avoiding ambiguity with +++/--- in content.
+        added, removed, positions = [], [], []
+        lineno = None
+        for line in diff.split("\n"):
+            hunk = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)
+            if hunk:
+                lineno = int(hunk[1])
+            elif lineno is not None:
+                if line.startswith("-"):
+                    removed.append(line[1:])
+                elif line.startswith("+"):
+                    added.append(line[1:])
+                    positions.append(lineno)
+                    lineno += 1
+                elif line.startswith(" "):
+                    lineno += 1
+        old_test, assertions = False, added
+        if path.endswith(".rs") and path.startswith(("frontend/src-tauri/", "llama-helper/")):
+            if removed:
+                old_test = bool(RUST_TEST.search(git("show", f"{base}:{path}")))
+            if added and not TEST.search(path):
+                source = Path(path).read_text() if head is None else git("show", f"{head}:{path}")
+                first = RUST_TEST.search(source)
+                start = source.count("\n", 0, first.start()) + 1 if first else None
+                assertions = [line for row, line in zip(positions, added) if start and row > start]
+        yield path, added, removed, (old_test, assertions)
 
 
 def approved(reviews, pr, owner):
@@ -89,6 +125,8 @@ def approved(reviews, pr, owner):
         user = review["user"]["login"]
         if review["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
             current[user] = review
+    if any(r["state"] == "CHANGES_REQUESTED" for r in current.values()):
+        return False
     return any(user != pr["user"]["login"] and
                (user == owner or r["author_association"] in ("MEMBER", "COLLABORATOR")) and
                r["state"] == "APPROVED" and r["commit_id"] == pr["head"]["sha"]

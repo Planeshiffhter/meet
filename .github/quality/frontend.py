@@ -1,6 +1,8 @@
 """Run every Bun file in isolation and merge executable-line hits, never percentages."""
 from collections import defaultdict
 from pathlib import Path
+import json
+import os
 import re
 import subprocess
 import tempfile
@@ -32,11 +34,28 @@ def enforce(hits):
             raise ValueError(f"Insufficient coverage for {name}")
 
 
+def read_cases(output, required):
+    summary = re.findall(r"^\s*([1-9]\d*) pass$", output, re.M)
+    passed = {re.sub(r" \[[0-9.]+ms\]$", "", name)
+              for name in re.findall(r"^\(pass\) (.+)$", output, re.M)}
+    if (len(summary) != 1 or len(passed) != int(summary[0]) or
+            re.search(r"^\s*[1-9]\d* (skip|todo|fail)", output, re.M)):
+        raise ValueError("Empty, ambiguous, skipped or failed Bun suite")
+    missing = set(required) - passed
+    if missing:
+        raise ValueError(f"Missing frontend cases: {sorted(missing)}")
+    return len(passed)
+
+
 def run():
+    inventory = json.loads(Path(__file__).with_name("expected-tests.json").read_text())["bun"]
     tests = sorted(p for p in Path("frontend/tests").rglob("*") if p.is_file()
                    and re.search(r"\.(test|spec)\.[cm]?[jt]sx?$", p.name))
     if Path("frontend/tests/lib/onboarding-summary-model.test.mjs") not in tests:
         raise ValueError("Missing standalone onboarding checks")
+    missing = set(inventory) - {p.relative_to("frontend").as_posix() for p in tests}
+    if missing:
+        raise ValueError(f"Missing frontend suites: {sorted(missing)}")
     hits = defaultdict(lambda: defaultdict(bool))
     total = 0
     for path in tests:
@@ -47,14 +66,11 @@ def run():
         with tempfile.TemporaryDirectory() as directory:
             result = subprocess.run(["bun", "test", filename, "--coverage",
                                      "--coverage-reporter=lcov", "--coverage-dir", directory],
-                                    cwd="frontend", text=True, stdout=subprocess.PIPE,
+                                    cwd="frontend", text=True, env=dict(os.environ, NO_COLOR="1"), stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT)
             print(result.stdout, flush=True)
             result.check_returncode()
-            passed = re.search(r"^\s*([1-9]\d*) pass$", result.stdout, re.M)
-            if not passed or re.search(r"^\s*[1-9]\d* (skip|todo|fail)", result.stdout, re.M):
-                raise ValueError(f"Empty, skipped or failed suite: {path}")
-            total += int(passed[1])
+            total += read_cases(result.stdout, inventory.get(filename[2:], []))
             merge_lcov((Path(directory) / "lcov.info").read_text(), hits)
     print(f"{total} Bun tests across {len(tests)} frontend files including standalone checks")
     if total < 96:

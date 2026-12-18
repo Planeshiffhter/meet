@@ -1,4 +1,5 @@
 """Run the native suites without filters and fail on missing or unexpected ignores."""
+from pathlib import Path
 import json
 import re
 import subprocess
@@ -30,7 +31,15 @@ def check_output(output, minimum, allowed):
         raise ValueError(f"Missing or filtered tests. Unexpected ignore changes: {ignored ^ allowed}")
 
 
+def require_cases(output, required):
+    passed = re.findall(r"^test (\S+) \.\.\. ok$", output, re.M)
+    missing = set(required) - set(passed)
+    if missing or len(set(passed)) != len(passed):
+        raise ValueError(f"Missing or duplicate native cases: {sorted(missing)}")
+
+
 def run():
+    inventory = json.loads(Path(__file__).with_name("expected-tests.json").read_text())
     for package, target, minimum, allowed in (
         ("meetily", "--lib", 376, IGNORES), ("llama-helper", "--bin=llama-helper", 2, set())
     ):
@@ -50,6 +59,7 @@ def run():
         print(result.stdout, flush=True)
         result.check_returncode()
         check_output(result.stdout, minimum, allowed)
+        require_cases(result.stdout, inventory[package])
         if package == "meetily":
             # Exercise controlled interleavings repeatedly. Never retry an error.
             for name in RACES:

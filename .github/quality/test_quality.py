@@ -13,6 +13,18 @@ import native
 
 
 class VerificationTests(unittest.TestCase):
+    def test_guide_drift_pin_removal_and_closure_fail(self):
+        import guide
+        title, body = guide.render("a" * 40)
+        self.assertIn("a" * 40 + "/.github/pull_request_template.md", body)
+        issue = {"number": 12, "state": "OPEN", "title": title, "body": body}
+        guide.verify([{"issue": issue}])
+        with self.assertRaises(ValueError):
+            guide.verify([])
+        for change in ({"state": "CLOSED"}, {"title": "outdated"}, {"body": body.replace("90%", "5%") + "weakened"}):
+            with self.assertRaises(ValueError):
+                guide.verify([{"issue": {**issue, **change}}])
+
     def test_template_is_not_evidence(self):
         template = Path(".github/pull_request_template.md").read_text()
         with self.assertRaises(ValueError):
@@ -41,6 +53,88 @@ class VerificationTests(unittest.TestCase):
         review["commit_id"] = "new"
         self.assertTrue(integrity.approved([review], pr, "owner"))
         self.assertFalse(integrity.approved([review, {**review, "state": "DISMISSED"}], pr, "owner"))
+
+    def test_no_approval_from_stale_dismissed_or_unresolved_review(self):
+        pr = {"head": {"sha": "new"}, "user": {"login": "writer"}}
+        review = {"user": {"login": "owner"}, "state": "APPROVED", "commit_id": "new"}
+        rejection = {"user": {"login": "reader"}, "state": "CHANGES_REQUESTED"}
+        self.assertFalse(integrity.approved([review, rejection], pr, "owner"))
+        self.assertTrue(integrity.approved([review, rejection, {**rejection, "state": "DISMISSED"}], pr, "owner"))
+        self.assertFalse(integrity.approved([{**review, "user": {"login": "writer"}}], pr, "owner"))
+
+    def test_runtime_expect_is_not_test_coverage_and_skips_cannot_span_lines(self):
+        with self.assertRaisesRegex(ValueError, "regression assertions"):
+            integrity.review_diff([("frontend/src-tauri/src/lib.rs", ['port.expect("required")'], [])])
+        for code in ["test.\nskip('bad')", "test." + "skipIf(true)", "expect(false)" + ".toBe(false)",
+                     "assert_eq!(actual,\n actual)", "pytest.mark." + "xfail", "/* c8 " + "ignore next */"]:
+            with self.subTest(code=code), self.assertRaisesRegex(ValueError, "skip"):
+                integrity.review_diff([("frontend/tests/demo.test.ts", code.splitlines(), [])])
+        self.assertEqual(integrity.review_diff([("frontend/package.json", ['"build": "true"'], [])]),
+                         {"frontend/package.json"})
+
+    def test_git_diff_protects_multiline_native_expectations(self):
+        from tempfile import TemporaryDirectory
+        import subprocess
+        from contextlib import chdir
+        with TemporaryDirectory() as path, chdir(path):
+            def git(*args):
+                subprocess.run(["git", *args], check=True, capture_output=True)
+            git("init")
+            file = Path("frontend/src-tauri/src/audio.rs")
+            file.parent.mkdir(parents=True)
+            original = ("fn value() -> i32 { 4 }\n#[test]\nfn check() {\n"
+                        "    assert_eq!(\n        value(),\n        4\n    );\n}\n")
+            file.write_text(original)
+            git("add", ".")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.org", "commit", "-m", "base")
+            file.write_text(original.replace("        4\n", "        value()\n"))
+            changes = list(integrity.changes("HEAD"))
+            self.assertEqual(changes[0][2], ["        4"])
+            with self.assertRaisesRegex(ValueError, "regression assertions"):
+                integrity.review_diff(changes)
+            with file.open("a") as f:
+                f.write("#[test]\nfn more() {\n    assert!(value() > 0);\n}\n")
+            git("add", ".")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.org", "commit", "-m", "change")
+            self.assertEqual(integrity.review_diff(integrity.changes("HEAD^", "HEAD")), {str(file)})
+
+    def test_cargo_filter_placement_matches_cli_contract(self):
+        cmd = "cargo test --locked -p meetily --lib "
+        filters = "audio::echo_ audio::pipeline::echo_pipeline_ "
+        with self.assertRaisesRegex(ValueError, "Multiple test filters"):
+            check.cargo_filters(cmd + filters + "-- --test-threads=1")
+        check.cargo_filters(cmd + "-- " + filters + "--test-threads=1")
+        check.cargo_filters(cmd + "audio::decoder::tests -- --test-threads=1")
+        check.cargo_filters("cargo test --package meetily --bin meetily --no-run")
+
+    def test_fail_if_an_existing_test_is_replaced_to_keep_counts_constant(self):
+        output = "test regression::cleared_text ... ok\ntest new_case ... ok\n"
+        native.require_cases(output, ["regression::cleared_text"])
+        with self.assertRaisesRegex(ValueError, "cleared_text"):
+            native.require_cases(output.replace("cleared_text", "unrelated"), ["regression::cleared_text"])
+        report = "(pass) cleared text [5.22ms]\n(pass) persisted data\n 2 pass\n 0 fail\n"
+        self.assertEqual(frontend.read_cases(report, ["cleared text"]), 2)
+        for mutated in (report.replace("cleared text", "different"), report + " 1 skip\n",
+                        report.replace("2 pass", "1 pass"), report.replace("persisted data", "cleared text")):
+            with self.subTest(report=mutated), self.assertRaises(ValueError):
+                frontend.read_cases(mutated, ["cleared text"])
+
+    def test_portability_status_cannot_hide_a_skip_or_missing_case(self):
+        import subprocess
+        test = """
+        const assert = require('node:assert/strict');
+        const { validate } = require('./.github/quality/portability.cjs');
+        const report = 'ok 1 - detects AVX\\n# pass 1\\n# fail 0\\n# cancelled 0\\n# skipped 0\\n# todo 0\\n';
+        const required = ['detects AVX'];
+        validate(report, required);
+        for (const bad of [report.replace('detects AVX', 'new test'),
+                           report.replace('skipped 0', 'skipped 1'),
+                           report.replace('cancelled 0', 'cancelled 1'),
+                           report.replace('todo 0', 'todo 1')]) {
+          assert.throws(() => validate(bad, required));
+        }
+        """
+        subprocess.run(["node", "-e", test], check=True)
 
     def test_empty_missing_or_skipped_native_suite_fails(self):
         valid = "test result: ok. 376 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
@@ -109,11 +203,33 @@ class MeetingUpgradeTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_effective_branch_policy_fails_for_absent_unbound_or_partial_protection(self):
+        import copy
+        import protection
+        desired = json.loads(Path(".github/quality/main-ruleset.json").read_text())
+        rules = desired["rules"]
+        protection.verify(rules, desired)
+        for i in range(len(rules)):
+            with self.assertRaisesRegex(ValueError, "Missing effective"):
+                protection.verify(rules[:i] + rules[i+1:], desired)
+        for key, value in (("strict_required_status_checks_policy", False),
+                           ("required_status_checks", [{"context": "Meet quality gate"}]),
+                           ("required_approving_review_count", 0)):
+            actual = copy.deepcopy(rules)
+            next(rule["parameters"] for rule in actual if key in rule.get("parameters", {}))[key] = value
+            with self.assertRaises(ValueError):
+                protection.verify(actual, desired)
+
     def test_real_gate_step_rejects_every_non_success_and_missing_job(self):
         import os
         import subprocess
         import yaml
         jobs = yaml.safe_load(Path(".github/workflows/pr-main-check.yml").read_text())["jobs"]
+        native = [s.get("run", "") for s in jobs["native"]["steps"]]
+        self.assertIn("cargo build --locked -p meetily --bin meetily", native,
+                      "A test binary can compile when a production dependency is dev-only")
+        self.assertIn("python3 .github/quality/native.py", native)
+        self.assertIn("xvfb-run -a dbus-run-session -- python3 .github/quality/desktop.py", native)
         gate = jobs["required"]
         self.assertEqual(gate["if"], "always()")
         self.assertSetEqual(set(gate["needs"]), set(jobs) - {"required"})
@@ -133,6 +249,15 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotEqual(run({**good, "native": {"result": result}}), 0)
         del good["security"]
         self.assertNotEqual(run(good), 0)
+
+    def test_every_workflow_uses_valid_cargo_filter_placement(self):
+        import yaml
+        for path in Path(".github/workflows").glob("*.y*ml"):
+            workflow = yaml.safe_load(path.read_text())
+            for name, job in workflow["jobs"].items():
+                for step in job.get("steps", []):
+                    with self.subTest(workflow=path, job=name, step=step.get("name")):
+                        check.cargo_filters(step.get("run", ""))
 
     def test_unquoted_module_filters_break_the_workflow(self):
         import yaml

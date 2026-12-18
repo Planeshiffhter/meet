@@ -24,6 +24,9 @@ env:
 
 jobs:
   security:
+    permissions:
+      contents: read
+      issues: read
     name: Workflow, security and regression checks
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -46,6 +49,11 @@ jobs:
           "$RUNNER_TEMP/actionlint" -shellcheck='' -pyflakes='' .github/workflows/*.yml
           "$RUNNER_TEMP/gitleaks" git --redact --log-opts="$BASE..HEAD" .
           python .github/quality/advisories.py "$BASE"
+      - name: Verify the pinned guide after integration
+        if: github.event_name == 'push' && github.repository == 'Planeshiffhter/meet'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/quality/guide.py
       - name: Exercise policy failures and populated database upgrade
         run: python -m unittest discover -s .github/quality -p 'test_*.py' -v
 
@@ -64,7 +72,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20.20.0'
-      - run: node --test .github/verify-portable-ggml.test.cjs
+      - run: node .github/quality/portability.cjs
 
   frontend:
     name: Frontend build and tests
