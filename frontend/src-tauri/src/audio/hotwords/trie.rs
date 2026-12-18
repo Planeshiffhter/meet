@@ -11,6 +11,7 @@ const COMPETITIVE_GAP: f32 = 3.0;
 
 #[derive(Default)]
 struct Node {
+    word_end: bool,
     children: HashMap<i32, usize>,
 }
 
@@ -72,9 +73,22 @@ impl TokenBias {
                 } else {
                     CONTINUATION_BOOST
                 };
-                for &token in node.children.keys() {
+                // Some models offer both a partial spelling and the rest of
+                // the word. A uniform bonus leaves the shorter path ahead
+                // even when its next token cannot complete the spelling.
+                let can_finish = !prefix.is_empty()
+                    && node
+                        .children
+                        .values()
+                        .any(|&next| self.nodes[next].word_end);
+                for (&token, &child) in &node.children {
                     let previous = candidates.entry(token).or_insert(0.0_f32);
-                    *previous = previous.max(amount);
+                    let bonus = if can_finish && !self.nodes[child].word_end {
+                        START_BOOST
+                    } else {
+                        amount
+                    };
+                    *previous = previous.max(bonus);
                 }
             }
         };
@@ -133,6 +147,9 @@ pub(super) fn spelling_phrases<'a>(
                 let mut positions = Vec::new();
                 for (offset, &letter) in text.iter().enumerate() {
                     positions.push((offset, at));
+                    if letter == b' ' {
+                        trie.nodes[at].word_end = true;
+                    }
                     if let Some(&child) = spelling[at].get(&letter) {
                         at = child;
                     } else {
@@ -146,6 +163,7 @@ pub(super) fn spelling_phrases<'a>(
                 }
                 positions.push((text.len(), at));
                 terminal[at] = true;
+                trie.nodes[at].word_end = true;
                 for (index, &(start, node)) in positions.iter().enumerate() {
                     for &(end, child) in &positions[index + 1..] {
                         if end - start > longest_piece {
@@ -178,6 +196,26 @@ pub(super) fn spelling_phrases<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finishing_a_word_wins_a_close_split_without_increasing_either_cap() {
+        let pieces = [
+            (1, b" Re".as_slice()),
+            (2, b"d".as_slice()),
+            (3, b"dfin".as_slice()),
+            (4, b"fin".as_slice()),
+            (5, b" Bay".as_slice()),
+        ];
+        let trie = spelling_phrases(pieces.into_iter(), &["Redfin Bay".into()]);
+        let mut logits = [0., 0., 1., 0.5, 0., 0.];
+        trie.apply(&mut logits, &[1], true, 6);
+        assert_eq!(logits[2], 2.);
+        assert_eq!(logits[3], 2.5);
+        assert_eq!(logits[5], 0.);
+        let mut far = [0., 0., 1., -5., 0., 0.];
+        trie.apply(&mut far, &[1], true, 6);
+        assert_eq!(far[3], -5.);
+    }
 
     #[test]
     fn long_split_phrases_continue_only_after_their_full_prefix() {

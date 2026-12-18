@@ -90,7 +90,7 @@ pub(super) fn snapshot() -> Arc<[String]> {
     PHRASES.read().unwrap().clone()
 }
 
-pub(crate) fn parakeet_bias(vocab: &[String], blank: i32) -> Option<TokenBias> {
+pub(crate) fn parakeet_bias(vocab: &[String], blank: i32) -> Option<(TokenBias, Arc<[String]>)> {
     let phrases = snapshot();
     if phrases.is_empty() {
         return None;
@@ -100,7 +100,41 @@ pub(crate) fn parakeet_bias(vocab: &[String], blank: i32) -> Option<TokenBias> {
             .then_some((id as i32, piece.as_bytes()))
     });
     let trie = trie::spelling_phrases(pieces, &phrases);
-    (!trie.is_empty()).then_some(trie)
+    (!trie.is_empty()).then_some((trie, phrases))
+}
+
+/// A near miss may justify one more acoustic decode. Never replace the
+/// transcript with this comparison key. Require the same surrounding words,
+/// a full first word and one unambiguous multi-word phrase.
+pub(crate) fn retry_target(text: &str, phrases: &[String]) -> Option<String> {
+    let words: Vec<_> = text.split_whitespace().collect();
+    let mut target = None;
+    for phrase in phrases {
+        let hint: Vec<_> = phrase.split_whitespace().collect();
+        if hint.len() < 2 || hint[0].chars().count() < 3 {
+            continue;
+        }
+        for (i, window) in words.windows(hint.len()).enumerate() {
+            if window[0] != hint[0] || window == hint {
+                continue;
+            }
+            let observed = window.join(" ");
+            if observed.len() > 4 * MAX_PHRASE_CHARS {
+                continue;
+            }
+            let edits = strsim::levenshtein(&observed, phrase);
+            if edits > 2 || edits * 5 > phrase.chars().count() {
+                continue;
+            }
+            if target.is_some() {
+                return None;
+            }
+            let mut expected = words.clone();
+            expected[i..i + hint.len()].copy_from_slice(&hint);
+            target = Some(expected.join(" "));
+        }
+    }
+    target
 }
 
 #[tauri::command]
@@ -128,6 +162,28 @@ pub(crate) async fn set_transcription_vocabulary<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_requires_an_unambiguous_near_match_with_an_exact_first_word() {
+        let hints = ["Ember Creek".to_string()];
+        assert_eq!(
+            retry_target("Visit Ember Crete today.", &hints).as_deref(),
+            Some("Visit Ember Creek today.")
+        );
+        for text in [
+            "Visit Amber Crete today.",
+            "Ember Creek",
+            "Ember Field",
+            "Ember Crete Ember Crete",
+        ] {
+            assert_eq!(retry_target(text, &hints), None);
+        }
+        assert_eq!(
+            retry_target("Ember Crete", &["Ember Creek".into(), "Ember Crewe".into()]),
+            None
+        );
+        assert_eq!(retry_target("Amber", &["Ember".into()]), None);
+    }
 
     #[test]
     fn normalizes_vocabulary_saves_replacements_and_rejects_invalid_input() {
@@ -183,8 +239,14 @@ mod tests {
                 .map(|index| state.full_get_segment_text_lossy(index).unwrap())
                 .collect::<Vec<_>>()
                 .join(" ");
-            let parakeet_text = parakeet.transcribe_samples(samples.to_vec()).unwrap().text;
-            (whisper_text, parakeet_text)
+            let result = parakeet.transcribe_samples(samples.to_vec()).unwrap();
+            assert_eq!(result.tokens.len(), result.timestamps.len());
+            assert!(result.timestamps.windows(2).all(|w| w[0] <= w[1]));
+            assert!(result
+                .timestamps
+                .iter()
+                .all(|&t| t >= 0. && t <= samples.len() as f32 / 16000.));
+            (whisper_text, result.text)
         };
 
         for stem in ["luma", "novera", "control"] {
@@ -197,6 +259,37 @@ mod tests {
             let without = transcribe(&mut parakeet, &samples);
             *PHRASES.write().unwrap() = Arc::from(["Luma Zentro".into(), "Novera Systems".into()]);
             let with = transcribe(&mut parakeet, &samples);
+            if stem != "control" {
+                let expected = match stem {
+                    "luma" => "We use Luma Zentro in the office.",
+                    "novera" => "Today we met with Novera Systems about our project.",
+                    _ => unreachable!(),
+                };
+                let mut params = FullParams::new(SamplingStrategy::BeamSearch {
+                    beam_size: 2,
+                    patience: 1.0,
+                });
+                params.set_n_threads(2);
+                params.set_language(Some("en"));
+                params.set_temperature(0.3);
+                params.set_no_timestamps(true);
+                params.set_token_timestamps(true);
+                params.set_suppress_blank(true);
+                params.set_suppress_non_speech_tokens(true);
+                params.set_max_len(200);
+                params.set_no_speech_thold(0.55);
+                params.set_print_progress(false);
+                params.set_print_realtime(false);
+                let beam = whisper.transcribe(params, &samples, false).unwrap();
+                let beam_text = (0..beam.full_n_segments().unwrap())
+                    .map(|i| beam.full_get_segment_text_lossy(i).unwrap())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                eprintln!("{stem} greedy {with:?}, beam {beam_text}");
+                assert_eq!(with.0.trim(), expected);
+                assert_eq!(with.1.trim(), expected);
+                assert_eq!(beam_text.trim(), expected);
+            }
             *PHRASES.write().unwrap() = Arc::from([]);
             let cleared = transcribe(&mut parakeet, &samples);
             eprintln!("{stem} without {without:?}, with {with:?}");
@@ -214,6 +307,10 @@ mod tests {
                     "Parakeet missed the configured spelling: {}",
                     with.1
                 );
+            }
+            if stem == "novera" {
+                assert!(with.0.contains("Novera Systems"), "{with:?}");
+                assert!(with.1.contains("Novera Systems"), "{with:?}");
             }
             if stem == "control" {
                 assert_eq!(with, without);

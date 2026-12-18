@@ -10,7 +10,7 @@ use regex::Regex;
 use std::fs;
 use std::path::Path;
 
-use crate::audio::hotwords::{parakeet_bias, TokenBias};
+use crate::audio::hotwords::{parakeet_bias, retry_target, TokenBias};
 
 pub type DecoderState = (Array3<f32>, Array3<f32>);
 
@@ -323,18 +323,29 @@ impl ParakeetModel {
         waveforms: &ArrayViewD<f32>,
         waveforms_len: &ArrayViewD<i64>,
     ) -> Result<Vec<TimestampedResult>, ParakeetError> {
+        let vocabulary = parakeet_bias(&self.vocab, self.blank_idx);
+        self.recognize_with_bias(
+            waveforms,
+            waveforms_len,
+            vocabulary.as_ref().map(|(trie, _)| trie),
+        )
+    }
+
+    fn recognize_with_bias(
+        &mut self,
+        waveforms: &ArrayViewD<f32>,
+        waveforms_len: &ArrayViewD<i64>,
+        vocabulary: Option<&TokenBias>,
+    ) -> Result<Vec<TimestampedResult>, ParakeetError> {
         // Preprocess and encode
         let (features, features_lens) = self.preprocess(waveforms, waveforms_len)?;
         let (encoder_out, encoder_out_lens) =
             self.encode(&features.view(), &features_lens.view())?;
-        let vocabulary = parakeet_bias(&self.vocab, self.blank_idx);
-
         // Decode for each batch item
         let mut results = Vec::new();
         for (encodings, &encodings_len) in encoder_out.outer_iter().zip(encoder_out_lens.iter()) {
-            let (tokens, timestamps) = self.decode_sequence(
-                &encodings.view(), encodings_len as usize, vocabulary.as_ref(),
-            )?;
+            let (tokens, timestamps) =
+                self.decode_sequence(&encodings.view(), encodings_len as usize, vocabulary)?;
             let result = self.decode_tokens(tokens, timestamps);
             results.push(result);
         }
@@ -471,17 +482,52 @@ impl ParakeetModel {
         &mut self,
         samples: Vec<f32>,
     ) -> Result<TimestampedResult, ParakeetError> {
+        let vocabulary = parakeet_bias(&self.vocab, self.blank_idx);
+        let bias = vocabulary.as_ref().map(|(trie, _)| trie);
+        let first = self.decode_samples(&samples, bias)?;
+        let Some((_, phrases)) = &vocabulary else {
+            return Ok(first);
+        };
+        // A TDT encoder step spans 80 ms. A short name can straddle a
+        // subsampling boundary. Try one quarter-step phase offset only on
+        // short near misses. Never synthesize text, increase logit caps or
+        // override blanks. Require the decoder to confirm the entire result.
+        const RATE: usize = 16_000;
+        const OFFSET: usize = (RATE as f32 * WINDOW_SIZE) as usize * SUBSAMPLING_FACTOR / 4;
+        if samples.len() <= RATE * 30 {
+            if let Some(expected) = retry_target(&first.text, phrases) {
+                let mut shifted = vec![0.; OFFSET];
+                shifted.extend_from_slice(&samples);
+                let mut second = self.decode_samples(&shifted, bias)?;
+                if second.text == expected {
+                    for time in &mut second.timestamps {
+                        *time = (*time - OFFSET as f32 / RATE as f32)
+                            .clamp(0., samples.len() as f32 / RATE as f32);
+                    }
+                    return Ok(second);
+                }
+            }
+        }
+        Ok(first)
+    }
+
+    fn decode_samples(
+        &mut self,
+        samples: &[f32],
+        bias: Option<&TokenBias>,
+    ) -> Result<TimestampedResult, ParakeetError> {
         let batch_size = 1;
         let samples_len = samples.len();
 
         // Create waveforms array [batch_size, samples_len]
-        let waveforms = Array2::from_shape_vec((batch_size, samples_len), samples)?.into_dyn();
+        let waveforms =
+            ndarray::ArrayView2::from_shape((batch_size, samples_len), samples)?.into_dyn();
 
         // Create waveforms_lens array [batch_size] with the actual length
         let waveforms_lens = Array1::from_vec(vec![samples_len as i64]).into_dyn();
 
         // Run recognition to get detailed results
-        let results = self.recognize_batch(&waveforms.view(), &waveforms_lens.view())?;
+        let results = self.recognize_with_bias(&waveforms, &waveforms_lens.view(), bias)?;
 
         // Extract the first (and only) result
         let timestamped_result = results.into_iter().next().ok_or_else(|| {

@@ -15,6 +15,7 @@ use super::{
 
 struct WhisperBias {
     trie: TokenBias,
+    prompt: Vec<i32>,
     vocabulary_size: usize,
     end_token: i32,
 }
@@ -54,7 +55,29 @@ impl Decoder {
                 .ok()
                 .map(|piece| (id, piece.to_bytes()))
         });
+        // Use whole phrases only and leave most of the decoder's context for
+        // actual speech. The trie still covers every entry, including those
+        // which do not fit in this short, model-specific initial context.
+        let mut prompt = Vec::new();
+        for phrase in phrases.iter() {
+            let separator = if prompt.is_empty() { " " } else { ", " };
+            let text = format!("{separator}{phrase}");
+            if let Ok(tokens) = self.context.tokenize(&text, text.len()) {
+                if prompt.len() + tokens.len() > 127 {
+                    break;
+                }
+                if tokens.iter().all(|&id| (0..end_token).contains(&id)) {
+                    prompt.extend(tokens);
+                }
+            }
+        }
+        if !prompt.is_empty() {
+            if let Ok(tokens) = self.context.tokenize(".", 1) {
+                prompt.extend(tokens);
+            }
+        }
         let bias = Arc::new(WhisperBias {
+            prompt,
             trie: spelling_phrases(pieces, &phrases),
             vocabulary_size: self.context.n_vocab() as usize,
             end_token,
@@ -68,24 +91,62 @@ impl Decoder {
 
     pub(crate) fn transcribe(
         &self,
-        mut params: FullParams<'_, '_>,
+        params: FullParams<'_, '_>,
         audio: &[f32],
         translate: bool,
     ) -> Result<WhisperState, WhisperError> {
         let mut state = self.context.create_state()?;
         let phrases = snapshot();
-        let bias = (!translate && !phrases.is_empty()).then(|| self.compile(phrases));
+        let bias = (!translate && !phrases.is_empty() && audio.iter().any(|v| v.abs() > 0.001))
+            .then(|| self.compile(phrases.clone()));
         if let Some(bias) = bias.as_ref().filter(|bias| !bias.trie.is_empty()) {
+            let mut hinted = params.clone();
             // whisper_full_with_state runs synchronously and joins its decoder
             // workers before returning. This immutable snapshot lives until then.
             unsafe {
-                params.set_filter_logits_callback(Some(bias_logits));
-                params.set_filter_logits_callback_user_data(Arc::as_ptr(bias).cast_mut().cast());
+                hinted.set_filter_logits_callback(Some(bias_logits));
+                hinted.set_filter_logits_callback_user_data(Arc::as_ptr(bias).cast_mut().cast());
             }
+            // Keep a single feature hop of left context for the first
+            // analysis window. Never shift a chunk across a 30 s boundary.
+            const HOP: usize = 160;
+            if bias.prompt.is_empty() || audio.len() + HOP >= 30 * 16_000 {
+                state.full(hinted, audio)?;
+                return Ok(state);
+            }
+            hinted.set_tokens(&bias.prompt);
+            let mut padded = Vec::with_capacity(audio.len() + HOP);
+            padded.resize(HOP, 0.);
+            padded.extend_from_slice(audio);
+            state.full(hinted, &padded)?;
+            let mut transcript = String::new();
+            for i in 0..state.full_n_segments()? {
+                transcript.push_str(&state.full_get_segment_text_lossy(i)?);
+            }
+            if contains_hint(&transcript, &phrases) {
+                return Ok(state);
+            }
+            // A prompt can also alter unrelated speech. If no complete
+            // entry was decoded, use the original audio and parameters.
+            drop(state);
+            state = self.context.create_state()?;
         }
         state.full(params, audio)?;
         Ok(state)
     }
+}
+
+fn contains_hint(transcript: &str, phrases: &[String]) -> bool {
+    let transcript = transcript.to_lowercase();
+    phrases.iter().any(|phrase| {
+        let phrase = phrase.to_lowercase();
+        !phrase.is_empty()
+            && transcript.match_indices(&phrase).any(|(start, _)| {
+                let end = start + phrase.len();
+                !transcript[..start].ends_with(char::is_alphanumeric)
+                    && !transcript[end..].starts_with(char::is_alphanumeric)
+            })
+    })
 }
 
 unsafe extern "C" fn bias_logits(
@@ -123,10 +184,20 @@ mod tests {
     use std::ptr;
 
     #[test]
+    fn prompt_acceptance_requires_a_whole_phrase() {
+        let phrases = ["Red Kite".into(), "Echo".into()];
+        assert!(contains_hint("We use red kite.", &phrases));
+        assert!(contains_hint("ECHO!", &phrases));
+        assert!(!contains_hint("A red kitten echoes.", &phrases));
+        assert!(!contains_hint("Forecho flickered kites.", &phrases));
+    }
+
+    #[test]
     fn whisper_callback_respects_the_logit_buffer_and_generated_prefix() {
         let mut trie = TokenBias::new();
         trie.insert(&[1, 2], true);
         let bias = WhisperBias {
+            prompt: Vec::new(),
             trie,
             vocabulary_size: 4,
             end_token: 3,
