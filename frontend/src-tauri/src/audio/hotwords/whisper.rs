@@ -136,6 +136,16 @@ impl Decoder {
     }
 }
 
+/// Width one discards the competing spelling before the rest of the
+/// phrase is available. Leave unhinted and translated sessions unchanged.
+pub(crate) fn beam_size(configured: usize, language: Option<&str>) -> i32 {
+    if language != Some("auto-translate") && !snapshot().is_empty() {
+        configured.max(2) as i32
+    } else {
+        configured as i32
+    }
+}
+
 fn contains_hint(transcript: &str, phrases: &[String]) -> bool {
     let transcript = transcript.to_lowercase();
     phrases.iter().any(|phrase| {

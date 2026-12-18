@@ -226,6 +226,27 @@ mod tests {
             )
             .unwrap(),
         );
+        // Exercise the product's actual adaptive parameters as well as the
+        // fixed greedy and beam configurations. The English-only Tiny model
+        // is mounted under the tiny-q5_1 catalog filename in this test profile.
+        let models = tempfile::tempdir().unwrap();
+        fs::copy(
+            directory.join("whisper-en-q5_1.bin"),
+            models.path().join("ggml-tiny-q5_1.bin"),
+        )
+        .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let engine = crate::whisper_engine::WhisperEngine::new_with_models_dir(Some(
+            models.path().to_path_buf(),
+        ))
+        .unwrap();
+        runtime.block_on(async {
+            engine.discover_models().await.unwrap();
+            engine.load_model("tiny-q5_1").await.unwrap();
+        });
         let mut parakeet = ParakeetModel::new(directory.join("parakeet"), true).unwrap();
         let transcribe = |parakeet: &mut ParakeetModel, samples: &[f32]| {
             let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
@@ -256,9 +277,14 @@ mod tests {
                 .map(|sample| f32::from_le_bytes(sample.try_into().unwrap()))
                 .collect();
             *PHRASES.write().unwrap() = Arc::from([]);
+            assert_eq!(whisper::beam_size(1, Some("en")), 1);
             let without = transcribe(&mut parakeet, &samples);
             *PHRASES.write().unwrap() = Arc::from(["Luma Zentro".into(), "Novera Systems".into()]);
+            assert_eq!(whisper::beam_size(1, Some("en")), 2);
+            assert_eq!(whisper::beam_size(1, Some("auto-translate")), 1);
+            assert_eq!(whisper::beam_size(5, None), 5);
             let with = transcribe(&mut parakeet, &samples);
+            eprintln!("{stem} without {without:?}, with {with:?}");
             if stem != "control" {
                 let expected = match stem {
                     "luma" => "We use Luma Zentro in the office.",
@@ -289,10 +315,19 @@ mod tests {
                 assert_eq!(with.0.trim(), expected);
                 assert_eq!(with.1.trim(), expected);
                 assert_eq!(beam_text.trim(), expected);
+                let desktop = runtime
+                    .block_on(engine.transcribe_audio(samples.clone(), Some("en".into())))
+                    .unwrap();
+                assert_eq!(desktop.trim(), expected, "desktop settings for {stem}");
+                let (live, _, _) = runtime
+                    .block_on(
+                        engine.transcribe_audio_with_confidence(samples.clone(), Some("en".into())),
+                    )
+                    .unwrap();
+                assert_eq!(live.trim(), expected, "live settings for {stem}");
             }
             *PHRASES.write().unwrap() = Arc::from([]);
             let cleared = transcribe(&mut parakeet, &samples);
-            eprintln!("{stem} without {without:?}, with {with:?}");
             assert!(!without.0.trim().is_empty() && !without.1.trim().is_empty());
             assert!(!with.0.trim().is_empty() && !with.1.trim().is_empty());
             assert_eq!(cleared, without);

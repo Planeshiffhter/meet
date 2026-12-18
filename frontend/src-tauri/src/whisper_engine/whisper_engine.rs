@@ -554,8 +554,11 @@ impl WhisperEngine {
 
         // ADAPTIVE parameters - optimized for current hardware
         let mut params = FullParams::new(SamplingStrategy::BeamSearch {
-            beam_size: adaptive_config.beam_size as i32,
-            patience: 1.0
+            beam_size: crate::audio::hotwords::whisper::beam_size(
+                adaptive_config.beam_size,
+                language.as_deref(),
+            ),
+            patience: 1.0,
         });
 
         // Configure with adaptive settings
@@ -671,7 +674,10 @@ impl WhisperEngine {
         let hardware_profile = crate::audio::HardwareProfile::detect();
         let adaptive_config = hardware_profile.get_whisper_config();
         let mut params = FullParams::new(SamplingStrategy::BeamSearch {
-            beam_size: adaptive_config.beam_size as i32,
+            beam_size: crate::audio::hotwords::whisper::beam_size(
+                adaptive_config.beam_size,
+                language.as_deref(),
+            ),
             patience: 1.0,
         });
 

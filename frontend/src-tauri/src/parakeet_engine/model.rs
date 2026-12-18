@@ -43,6 +43,8 @@ pub enum ParakeetError {
     OutputNotFound(String),
     #[error("Failed to get tensor shape for input: {0}")]
     TensorShape(String),
+    #[error("Invalid Parakeet inference output in {0}")]
+    InvalidInference(&'static str),
     #[error("ONNX Runtime unavailable: {0}")]
     RuntimeUnavailable(String),
 }
@@ -119,16 +121,17 @@ impl ParakeetModel {
             regular_name
         };
 
+        // Avoid saturating U8S8 intermediate sums on AVX2. Keep graph execution
+        // sequential. Three independent sessions otherwise each create their
+        // own inter-op pool, including on CPU-constrained desktop machines.
+        let threads = intra_threads
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(2)));
         let mut builder = Session::builder()?
+            .with_config_entry("session.x64quantprecision", "1")?
             .with_optimization_level(GraphOptimizationLevel::Level3)?
             .with_execution_providers(providers)?
-            .with_parallel_execution(true)?;
-
-        if let Some(threads) = intra_threads {
-            builder = builder
-                .with_intra_threads(threads)?
-                .with_inter_threads(threads)?;
-        }
+            .with_parallel_execution(false)?
+            .with_intra_threads(threads)?;
 
         let session = builder.commit_from_file(model_dir.as_ref().join(&model_filename))?;
 
@@ -337,15 +340,30 @@ impl ParakeetModel {
         waveforms_len: &ArrayViewD<i64>,
         vocabulary: Option<&TokenBias>,
     ) -> Result<Vec<TimestampedResult>, ParakeetError> {
+        // Reject corrupt input rather than returning a plausible empty transcript.
+        if waveforms.iter().any(|s| !s.is_finite()) {
+            return Err(ParakeetError::InvalidInference("waveform"));
+        }
         // Preprocess and encode
         let (features, features_lens) = self.preprocess(waveforms, waveforms_len)?;
+        if features.iter().any(|v| !v.is_finite()) {
+            return Err(ParakeetError::InvalidInference("preprocessor features"));
+        }
         let (encoder_out, encoder_out_lens) =
             self.encode(&features.view(), &features_lens.view())?;
+        if encoder_out.ndim() != 3
+            || encoder_out.shape()[0] != waveforms_len.len()
+            || encoder_out_lens.len() != waveforms_len.len()
+            || encoder_out.iter().any(|v| !v.is_finite())
+        {
+            return Err(ParakeetError::InvalidInference("encoder"));
+        }
         // Decode for each batch item
         let mut results = Vec::new();
         for (encodings, &encodings_len) in encoder_out.outer_iter().zip(encoder_out_lens.iter()) {
+            let frames = checked_frames(encodings_len, encodings.shape()[0])?;
             let (tokens, timestamps) =
-                self.decode_sequence(&encodings.view(), encodings_len as usize, vocabulary)?;
+                self.decode_sequence(&encodings.view(), frames, vocabulary)?;
             let result = self.decode_tokens(tokens, timestamps);
             results.push(result);
         }
@@ -383,6 +401,7 @@ impl ParakeetModel {
                 ))
             })?;
 
+            validate_logits(vocab_logits_slice, self.vocab_size)?;
             let (vocab_logits, duration_logits) = if is_tdt {
                 let (v, d) = vocab_logits_slice.split_at_mut(self.vocab_size);
                 (v, Some(d))
@@ -538,5 +557,46 @@ impl ParakeetModel {
         })?;
 
         Ok(timestamped_result)
+    }
+}
+
+fn checked_frames(count: i64, available: usize) -> Result<usize, ParakeetError> {
+    usize::try_from(count)
+        .ok()
+        .filter(|&n| n <= available)
+        .ok_or(ParakeetError::InvalidInference("encoded length"))
+}
+
+fn validate_logits(logits: &[f32], vocab_size: usize) -> Result<(), ParakeetError> {
+    if (logits.len() != vocab_size && logits.len() != vocab_size + TDT_DURATIONS.len())
+        || logits.iter().any(|v| v.is_nan() || *v == f32::INFINITY)
+        || !logits[..vocab_size].iter().any(|v| v.is_finite())
+        || (logits.len() > vocab_size && !logits[vocab_size..].iter().any(|v| v.is_finite()))
+    {
+        return Err(ParakeetError::InvalidInference("decoder logits"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod inference_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_impossible_lengths_and_nonfinite_decoder_outputs_before_argmax() {
+        assert_eq!(checked_frames(3, 3).unwrap(), 3);
+        assert!(checked_frames(-1, 3).is_err());
+        assert!(checked_frames(4, 3).is_err());
+        assert!(validate_logits(&[0., f32::NEG_INFINITY, 1.], 3).is_ok());
+        assert!(validate_logits(&[1., 2., 3., 4., 5., 6., 7., 8.], 3).is_ok());
+        for bad in [
+            vec![0., 1.],
+            vec![0.; 4],
+            vec![0., f32::NAN, 1.],
+            vec![f32::NEG_INFINITY; 3],
+            vec![1., 2., 3., 0., 0., 0., 0., f32::INFINITY],
+        ] {
+            assert!(validate_logits(&bad, 3).is_err());
+        }
     }
 }
