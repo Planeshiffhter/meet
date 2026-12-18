@@ -241,10 +241,15 @@ impl RecordingManager {
 
         // Model verification and ONNX initialization must finish before
         // recording starts. Disabled and single-input sessions do no work.
-        let echo_canceller = if echo_cancellation && microphone_device.is_some() && system_device.is_some() {
-            Some(tokio::task::spawn_blocking(super::echo_cancellation::RecordingEchoCanceller::new)
-                .await
-                .map_err(|_| anyhow::anyhow!("Could not initialize echo cancellation"))??)
+        let echo_canceller = if echo_cancellation
+            && microphone_device.is_some()
+            && system_device.is_some()
+        {
+            Some(
+                tokio::task::spawn_blocking(super::echo_cancellation::RecordingEchoCanceller::new)
+                    .await
+                    .map_err(|_| anyhow::anyhow!("Could not initialize echo cancellation"))??,
+            )
         } else {
             None
         };

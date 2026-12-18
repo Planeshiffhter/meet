@@ -1,8 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { Switch } from '@/components/ui/switch';
 import { FolderOpen } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
-import { DeviceSelection, SelectedDevices } from '@/components/DeviceSelection';
+import { DeviceSelection, type SelectedDevices } from '@/components/DeviceSelection';
 import Analytics from '@/lib/analytics';
 import { cachedDeviceLabel } from '@/lib/audioDevices';
 import { toast } from 'sonner';
@@ -23,6 +23,18 @@ interface RecordingSettingsProps {
   onSave?: (preferences: RecordingPreferences) => void;
 }
 
+// Older settings responses do not include this opt-in preference.
+function readPreferences() {
+  return invoke<Omit<RecordingPreferences, 'echo_cancellation'> & { echo_cancellation?: boolean }>(
+    'get_recording_preferences',
+  ).then(
+    (prefs): RecordingPreferences => ({
+      ...prefs,
+      echo_cancellation: prefs.echo_cancellation === true,
+    }),
+  );
+}
+
 export function RecordingSettings({ onSave }: RecordingSettingsProps) {
   const [preferences, setPreferences] = useState<RecordingPreferences>({
     save_folder: '',
@@ -31,7 +43,7 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
     file_format: 'mp4',
     device_selection_version: [1, 1],
     preferred_mic_device: null,
-    preferred_system_device: null
+    preferred_system_device: null,
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -43,7 +55,7 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
   useEffect(() => {
     const loadPreferences = async () => {
       try {
-        const prefs = await invoke<RecordingPreferences>('get_recording_preferences');
+        const prefs = await readPreferences();
         setPreferences(prefs);
       } catch (error) {
         console.error('Failed to load recording preferences:', error);
@@ -51,7 +63,7 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
         // If loading fails, get default folder path
         try {
           const defaultPath = await invoke<string>('get_default_recordings_folder_path');
-          setPreferences(prev => ({ ...prev, save_folder: defaultPath }));
+          setPreferences((prev) => ({ ...prev, save_folder: defaultPath }));
         } catch (defaultError) {
           console.error('Failed to get default folder path:', defaultError);
         }
@@ -69,7 +81,7 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
       try {
         const { Store } = await import('@tauri-apps/plugin-store');
         const store = await Store.load('preferences.json');
-        const show = await store.get<boolean>('show_recording_notification') ?? true;
+        const show = (await store.get<boolean>('show_recording_notification')) ?? true;
         setShowRecordingNotification(show);
       } catch (error) {
         console.error('Failed to load notification preference:', error);
@@ -85,7 +97,7 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
 
     // Track auto-save setting change
     await Analytics.track('auto_save_recording_toggled', {
-      enabled: enabled.toString()
+      enabled: enabled.toString(),
     });
   };
 
@@ -94,10 +106,12 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
       ...preferences,
       device_selection_version: [
         devices.micDevice !== preferences.preferred_mic_device ? 1 : preferences.device_selection_version[0],
-        devices.systemDevice !== preferences.preferred_system_device ? 1 : preferences.device_selection_version[1],
+        devices.systemDevice !== preferences.preferred_system_device
+          ? 1
+          : preferences.device_selection_version[1],
       ],
       preferred_mic_device: devices.micDevice,
-      preferred_system_device: devices.systemDevice
+      preferred_system_device: devices.systemDevice,
     };
     setPreferences(newPreferences);
     // Sync the in-memory selection ConfigContext exposes to the start path.
@@ -111,7 +125,7 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
     // Note: Individual device selection analytics are tracked in DeviceSelection component
     await Analytics.track('default_devices_changed', {
       has_preferred_microphone: (!!devices.micDevice).toString(),
-      has_preferred_system_audio: (!!devices.systemDevice).toString()
+      has_preferred_system_audio: (!!devices.systemDevice).toString(),
     });
   };
 
@@ -132,7 +146,7 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
       await store.save();
       toast.success('Preference saved');
       await Analytics.track('recording_notification_preference_changed', {
-        enabled: enabled.toString()
+        enabled: enabled.toString(),
       });
     } catch (error) {
       console.error('Failed to save notification preference:', error);
@@ -144,16 +158,23 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
     setSaving(true);
     try {
       await invoke('set_recording_preferences', { preferences: prefs });
-      const saved = await invoke<RecordingPreferences>('get_recording_preferences');
+      const saved = await readPreferences();
       setPreferences(saved);
-      setSelectedDevices({ micDevice: saved.preferred_mic_device, systemDevice: saved.preferred_system_device });
+      setSelectedDevices({
+        micDevice: saved.preferred_mic_device,
+        systemDevice: saved.preferred_system_device,
+      });
       onSave?.(saved);
 
       if (showDeviceSummary) {
-        const micDevice = saved.preferred_mic_device ? cachedDeviceLabel(saved.preferred_mic_device) : 'Default';
-        const systemDevice = saved.preferred_system_device ? cachedDeviceLabel(saved.preferred_system_device) : 'Default';
+        const micDevice = saved.preferred_mic_device
+          ? cachedDeviceLabel(saved.preferred_mic_device)
+          : 'Default';
+        const systemDevice = saved.preferred_system_device
+          ? cachedDeviceLabel(saved.preferred_system_device)
+          : 'Default';
         toast.success('Device preferences saved', {
-          description: `Microphone: ${micDevice}, System Audio: ${systemDevice}`
+          description: `Microphone: ${micDevice}, System Audio: ${systemDevice}`,
         });
       } else {
         toast.success('Recording preference saved');
@@ -161,7 +182,7 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
     } catch (error) {
       console.error('Failed to save recording preferences:', error);
       toast.error('Failed to save recording preferences', {
-        description: error instanceof Error ? error.message : String(error)
+        description: error instanceof Error ? error.message : String(error),
       });
     } finally {
       setSaving(false);
@@ -190,29 +211,28 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
       <div className="flex items-center justify-between p-4 border rounded-lg">
         <div className="flex-1">
           <div className="font-medium">Save Audio Recordings</div>
-          <div className="text-sm text-gray-600">
-            Automatically save audio files when recording stops
-          </div>
+          <div className="text-sm text-gray-600">Automatically save audio files when recording stops</div>
         </div>
-        <Switch
-          checked={preferences.auto_save}
-          onCheckedChange={handleAutoSaveToggle}
-          disabled={saving}
-        />
+        <Switch checked={preferences.auto_save} onCheckedChange={handleAutoSaveToggle} disabled={saving} />
       </div>
 
       <div className="flex items-center justify-between gap-4 p-4 border rounded-lg">
         <div>
-          <label htmlFor="recording-echo-cancellation" className="font-medium">Microphone Echo Cancellation</label>
+          <label htmlFor="recording-echo-cancellation" className="font-medium">
+            Microphone Echo Cancellation
+          </label>
           <p id="recording-echo-cancellation-help" className="text-sm text-gray-600">
-            Reduces speaker playback picked up by the microphone. Applies to the next recording that captures both inputs.
+            Reduces speaker playback picked up by the microphone. Applies to the next recording that captures
+            both inputs.
           </p>
         </div>
         <Switch
           id="recording-echo-cancellation"
           aria-describedby="recording-echo-cancellation-help"
           checked={preferences.echo_cancellation}
-          onCheckedChange={enabled => void savePreferences({ ...preferences, echo_cancellation: enabled }, false)}
+          onCheckedChange={(enabled) =>
+            void savePreferences({ ...preferences, echo_cancellation: enabled }, false)
+          }
           disabled={saving || isRecording}
         />
       </div>
@@ -226,6 +246,7 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
               {preferences.save_folder || 'Default folder'}
             </div>
             <button
+              type="button"
               onClick={handleOpenFolder}
               className="flex items-center gap-2 px-3 py-2 text-sm border border-gray-300 rounded-md hover:bg-gray-50 transition-colors"
             >
@@ -249,7 +270,8 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
       {!preferences.auto_save && (
         <div className="p-4 border rounded-lg bg-yellow-50">
           <div className="text-sm text-yellow-800">
-            Audio recording is disabled. Enable "Save Audio Recordings" to automatically save your meeting audio.
+            Audio recording is disabled. Enable "Save Audio Recordings" to automatically save your meeting
+            audio.
           </div>
         </div>
       )}
@@ -262,10 +284,7 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
             Show reminder to inform participants when recording starts
           </div>
         </div>
-        <Switch
-          checked={showRecordingNotification}
-          onCheckedChange={handleNotificationToggle}
-        />
+        <Switch checked={showRecordingNotification} onCheckedChange={handleNotificationToggle} />
       </div>
 
       {/* Device Preferences */}
@@ -273,24 +292,22 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
         <div className="border-t pt-6">
           <h4 className="text-base font-medium text-gray-900 mb-4">Default Audio Devices</h4>
           <p className="text-sm text-gray-600 mb-4">
-            Set your preferred microphone and system audio devices for recording. These will be automatically selected when starting new recordings.
+            Set your preferred microphone and system audio devices for recording. These will be automatically
+            selected when starting new recordings.
           </p>
 
           {isRecording && (
-            <p
-              role="status"
-              aria-live="polite"
-              className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-md p-2 mb-4"
-            >
-              Device selection is locked while a recording is in progress. Connecting a new device mid-recording will not switch to it. Stop the current meeting to change devices.
-            </p>
+            <output className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-md p-2 mb-4">
+              Device selection is locked while a recording is in progress. Connecting a new device
+              mid-recording will not switch to it. Stop the current meeting to change devices.
+            </output>
           )}
 
           <div className="border rounded-lg p-4 bg-gray-50">
             <DeviceSelection
               selectedDevices={{
                 micDevice: preferences.preferred_mic_device,
-                systemDevice: preferences.preferred_system_device
+                systemDevice: preferences.preferred_system_device,
               }}
               onDeviceChange={handleDeviceChange}
               disabled={saving || isRecording}
