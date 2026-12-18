@@ -133,23 +133,41 @@ def approved(reviews, pr, owner):
                for user, r in current.items())
 
 
+def submitted_range(event, pr):
+    # Local replays may run in a checkout of the PR. HEAD would compare
+    # that commit to itself, silently missing every protected edit.
+    base, head = pr["base"]["sha"], pr["head"]["sha"]
+    requested = event["pull_request"]
+    if (pr["base"]["ref"] != "main" or requested["base"]["sha"] != base
+            or requested["head"]["sha"] != head):
+        raise ValueError("Stale event, check the latest revision")
+    if any(not re.fullmatch("[a-f0-9]{40}", ref) for ref in (base, head)):
+        raise ValueError("Invalid GitHub revision")
+    return base, head
+
+
+def submitted_changes(base, head):
+    common = git("merge-base", base, head).strip()
+    proposed = list(changes(common, head))
+    if not proposed:
+        raise ValueError("Cannot verify an empty comparison")
+    return proposed
+
+
 def remote():
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     repo = os.environ["GITHUB_REPOSITORY"]
     number = int(event["number"])
     endpoint = f"repos/{repo}/pulls/{number}"
     pr = json.loads(subprocess.check_output(["gh", "api", endpoint]))
-    sha = pr["head"]["sha"]
-    if sha != event["pull_request"]["head"]["sha"] or pr["base"]["ref"] != "main":
-        raise ValueError("Stale event, check the latest revision")
+    base, sha = submitted_range(event, pr)
     if pr["draft"]:
         raise ValueError("Draft pull requests cannot pass the merge gate")
     evidence(pr["body"])
     subprocess.run(["git", "fetch", "--no-tags", "origin", f"refs/pull/{number}/head"], check=True)
     if git("rev-parse", "FETCH_HEAD").strip() != sha:
         raise ValueError("Head changed during verification")
-    base = git("merge-base", "HEAD", sha).strip()
-    sensitive = review_diff(changes(base, sha))
+    sensitive = review_diff(submitted_changes(base, sha))
     if sensitive:
         pages = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp",
                                                    endpoint + "/reviews?per_page=100"]))

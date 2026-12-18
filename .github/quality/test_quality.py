@@ -97,6 +97,22 @@ class VerificationTests(unittest.TestCase):
             git("add", ".")
             git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.org", "commit", "-m", "change")
             self.assertEqual(integrity.review_diff(integrity.changes("HEAD^", "HEAD")), {str(file)})
+            # Running in the head checkout must still inspect the submitted diff.
+            head = integrity.git("rev-parse", "HEAD").strip()
+            base = integrity.git("rev-parse", "HEAD^").strip()
+            self.assertEqual(integrity.review_diff(integrity.submitted_changes(base, head)), {str(file)})
+            with self.assertRaisesRegex(ValueError, "empty comparison"):
+                integrity.submitted_changes(head, head)
+
+    def test_review_range_rejects_retargeting_and_changed_revisions(self):
+        pr = {"base": {"ref": "main", "sha": "a" * 40}, "head": {"sha": "b" * 40}}
+        event = {"pull_request": pr}
+        self.assertEqual(integrity.submitted_range(event, pr), ("a" * 40, "b" * 40))
+        for change in ({"base": {"ref": "main", "sha": "c" * 40}},
+                       {"base": {"ref": "other", "sha": "a" * 40}},
+                       {"head": {"sha": "d" * 40}}):
+            with self.assertRaisesRegex(ValueError, "Stale"):
+                integrity.submitted_range(event, {**pr, **change})
 
     def test_cargo_filter_placement_matches_cli_contract(self):
         cmd = "cargo test --locked -p meetily --lib "
