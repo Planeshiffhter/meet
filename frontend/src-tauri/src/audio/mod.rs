@@ -3,8 +3,8 @@ pub mod audio_processing;
 pub mod decoder;
 pub mod encode;
 pub mod ffmpeg;
-pub mod vad;
 pub(crate) mod hotwords;
+pub mod vad;
 
 // Modularized device management
 pub mod devices;

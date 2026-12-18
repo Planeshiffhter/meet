@@ -123,18 +123,52 @@ pub(crate) fn retry_target(text: &str, phrases: &[String]) -> Option<String> {
                 continue;
             }
             let edits = strsim::levenshtein(&observed, phrase);
-            if edits > 2 || edits * 5 > phrase.chars().count() {
+            let end = i + hint.len();
+            let replaced_end = if edits <= 2 && edits * 5 <= phrase.chars().count() {
+                end
+            } else if hint.len() == 2
+                && words
+                    .get(end)
+                    .is_some_and(|extra| split_word_match(window[1], extra, hint[1]))
+            {
+                end + 1
+            } else {
                 continue;
-            }
+            };
             if target.is_some() {
                 return None;
             }
             let mut expected = words.clone();
-            expected[i..i + hint.len()].copy_from_slice(&hint);
+            expected.splice(i..replaced_end, hint.iter().copied());
             target = Some(expected.join(" "));
         }
     }
     target
+}
+
+/// A single out-of-vocabulary word can be decoded as two common words.
+/// Limit this retry to alphabetic fragments with at least half the target
+/// in a contiguous run. The second acoustic pass must still agree exactly
+/// with the whole utterance, including both sides of the split.
+fn split_word_match(left: &str, right: &str, target: &str) -> bool {
+    if left.len() + right.len() > 4 * MAX_PHRASE_CHARS
+        || ![left, right, target]
+            .iter()
+            .all(|part| part.chars().all(char::is_alphabetic))
+    {
+        return false;
+    }
+    let target = target.to_lowercase();
+    let observed = format!("{left}{right}").to_lowercase();
+    let chars: Vec<_> = target.chars().collect();
+    if chars.len() < 6 || strsim::levenshtein(&observed, &target) > 4 {
+        return false;
+    }
+    let observed: Vec<_> = observed.chars().collect();
+    let span = chars.len().div_ceil(2);
+    chars
+        .windows(span)
+        .any(|part| observed.windows(span).any(|chunk| chunk == part))
 }
 
 #[tauri::command]
@@ -186,6 +220,35 @@ mod tests {
     }
 
     #[test]
+    fn split_names_require_a_unique_anchor_and_matching_surrounding_transcript() {
+        let hints = ["Luma Zentro".to_string()];
+        assert_eq!(
+            retry_target("We use Luma and Troy in the office.", &hints).as_deref(),
+            Some("We use Luma Zentro in the office.")
+        );
+        assert_eq!(
+            retry_target("With Cedar west field today", &["Cedar Westfield".into()]).as_deref(),
+            Some("With Cedar Westfield today")
+        );
+        for text in [
+            "We use Lima and Troy in the office.",
+            "We use Luma and Mary in the office.",
+            "We use Luma and. Troy in the office.",
+            "We use Luma Zentro in the office.",
+            "Luma and Troy or Luma and Troy",
+        ] {
+            assert_eq!(retry_target(text, &hints), None);
+        }
+        assert_eq!(
+            retry_target(
+                "Luma and Troy",
+                &["Luma Zentro".into(), "Luma Antroy".into()]
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn normalizes_vocabulary_saves_replacements_and_rejects_invalid_input() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(FILE);
@@ -207,8 +270,8 @@ mod tests {
         assert!(read(&file).unwrap().is_empty());
     }
 
+    #[cfg(feature = "vocabulary-model-tests")]
     #[test]
-    #[ignore = "requires local Whisper and Parakeet models and synthetic audio from MEET_HOTWORD_TEST_DIR"]
     fn local_decoders_accept_vocabulary_changes_and_return_to_the_original_result() {
         use crate::parakeet_engine::ParakeetModel;
         use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};

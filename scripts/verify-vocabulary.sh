@@ -46,6 +46,6 @@ a2e3e5808d64553f37a951ec8145422e189008117319325914e94265a682da82  control.f32
 HASH
 )
 export MEET_HOTWORD_TEST_DIR="$test_dir"
-cargo test --locked -p meetily --lib audio::hotwords:: -- --include-ignored --nocapture --test-threads=1 2>&1 | tee "$test_dir/report"
-grep -Eq 'test result: ok\. (1[1-9]|[2-9][0-9]|[1-9][0-9]{2,}) passed; 0 failed; 0 ignored;' "$test_dir/report"
+cargo test --locked -p meetily --lib --features vocabulary-model-tests audio::hotwords:: -- --nocapture --test-threads=1 2>&1 | tee "$test_dir/report"
+grep -Eq 'test result: ok\. (1[2-9]|[2-9][0-9]|[1-9][0-9]{2,}) passed; 0 failed; 0 ignored;' "$test_dir/report"
 grep -Fq '::local_decoders_accept_vocabulary_changes_and_return_to_the_original_result ...' "$test_dir/report"

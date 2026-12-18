@@ -8,30 +8,37 @@ export function TranscriptionVocabulary() {
   const id = useId();
   const [text, setText] = useState('');
   const [saved, setSaved] = useState<string>();
-  const [reload, setReload] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
 
   useEffect(() => {
+    if (saved !== undefined || error) return;
     let active = true;
-    void invoke<string[]>('get_transcription_vocabulary').then(phrases => {
-      if (!active) return;
-      const value = phrases.join('\n');
-      setText(value);
-      setSaved(value);
-    }).catch(reason => {
-      if (active) setError(String(reason));
-    });
-    return () => { active = false; };
-  }, [reload]);
+    void invoke<string[]>('get_transcription_vocabulary')
+      .then((phrases) => {
+        if (!active) return;
+        const value = phrases.join('\n');
+        setText(value);
+        setSaved(value);
+      })
+      .catch((reason) => {
+        if (active) setError(String(reason));
+      });
+    return () => {
+      active = false;
+    };
+  }, [saved, error]);
 
   async function save() {
     setSaving(true);
     setError('');
     setMessage('');
     try {
-      const phrases = text.split(/\r?\n/).map(phrase => phrase.trim()).filter(Boolean);
+      const phrases = text
+        .split(/\r?\n/)
+        .map((phrase) => phrase.trim())
+        .filter(Boolean);
       const canonical = await invoke<string[]>('set_transcription_vocabulary', { phrases });
       const value = canonical.join('\n');
       setSaved(value);
@@ -47,9 +54,12 @@ export function TranscriptionVocabulary() {
   return (
     <section className="space-y-3 rounded-lg border p-4">
       <div>
-        <label htmlFor={id} className="text-sm font-semibold">Transcription Vocabulary</label>
+        <label htmlFor={id} className="text-sm font-semibold">
+          Transcription Vocabulary
+        </label>
         <p id={`${id}-help`} className="mt-1 text-sm text-gray-600">
-          Add one name or phrase per line to help Whisper and Parakeet recognize it. The list stays on this device.
+          Add one name or phrase per line to help Whisper and Parakeet recognize it. The list stays on this
+          device.
         </p>
       </div>
       <textarea
@@ -61,14 +71,34 @@ export function TranscriptionVocabulary() {
         maxLength={10400}
         spellCheck={false}
         disabled={saved === undefined || saving}
-        onChange={event => { setText(event.target.value); setMessage(''); }}
+        onChange={(event) => {
+          setText(event.target.value);
+          setMessage('');
+        }}
       />
-      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
-      {message && <p role="status" className="text-sm text-gray-600">{message}</p>}
+      {error && (
+        <p role="alert" className="text-sm text-red-700">
+          {error}
+        </p>
+      )}
+      {message && <output className="text-sm text-gray-600">{message}</output>}
       {saved === undefined && error ? (
-        <Button size="sm" type="button" onClick={() => { setError(''); setReload(reload + 1); }}>Retry</Button>
+        <Button
+          size="sm"
+          type="button"
+          onClick={() => {
+            setError('');
+          }}
+        >
+          Retry
+        </Button>
       ) : (
-        <Button size="sm" type="button" disabled={saved === undefined || saving || text === saved} onClick={() => void save()}>
+        <Button
+          size="sm"
+          type="button"
+          disabled={saved === undefined || saving || text === saved}
+          onClick={() => void save()}
+        >
           {saving ? 'Saving…' : 'Save vocabulary'}
         </Button>
       )}

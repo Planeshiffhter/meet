@@ -518,6 +518,8 @@ impl ParakeetModel {
                 let mut shifted = vec![0.; OFFSET];
                 shifted.extend_from_slice(&samples);
                 let mut second = self.decode_samples(&shifted, bias)?;
+                #[cfg(all(test, feature = "vocabulary-model-tests"))]
+                eprintln!("Synthetic retry: {:?} -> {:?}", first.text, second.text);
                 if second.text == expected {
                     for time in &mut second.timestamps {
                         *time = (*time - OFFSET as f32 / RATE as f32)
