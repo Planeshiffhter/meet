@@ -340,12 +340,15 @@ mod tests {
                 .map(|sample| f32::from_le_bytes(sample.try_into().unwrap()))
                 .collect();
             *PHRASES.write().unwrap() = Arc::from([]);
-            assert_eq!(whisper::beam_size(1, Some("en")), 1);
+            assert_eq!(whisper::beam_size(1, Some("en"), !snapshot().is_empty()), 1);
             let without = transcribe(&mut parakeet, &samples);
             *PHRASES.write().unwrap() = Arc::from(["Luma Zentro".into(), "Novera Systems".into()]);
-            assert_eq!(whisper::beam_size(1, Some("en")), 2);
-            assert_eq!(whisper::beam_size(1, Some("auto-translate")), 1);
-            assert_eq!(whisper::beam_size(5, None), 5);
+            assert_eq!(whisper::beam_size(1, Some("en"), !snapshot().is_empty()), 2);
+            assert_eq!(
+                whisper::beam_size(1, Some("auto-translate"), !snapshot().is_empty()),
+                1
+            );
+            assert_eq!(whisper::beam_size(5, None, !snapshot().is_empty()), 5);
             let with = transcribe(&mut parakeet, &samples);
             eprintln!("{stem} without {without:?}, with {with:?}");
             if stem != "control" {
@@ -412,6 +415,88 @@ mod tests {
             }
             if stem == "control" {
                 assert_eq!(with, without);
+            }
+        }
+        *PHRASES.write().unwrap() = original;
+    }
+
+    #[cfg(feature = "vocabulary-model-tests")]
+    #[test]
+    fn multilingual_catalog_model_preserves_names_context_and_clearing() {
+        use whisper_rs::{WhisperContext, WhisperContextParameters};
+
+        let _guard = SAVE.lock().unwrap();
+        let original = snapshot();
+        let directory = PathBuf::from(std::env::var_os("MEET_HOTWORD_TEST_DIR").unwrap());
+        let models = tempfile::tempdir().unwrap();
+        let artifact = models.path().join("ggml-tiny-q5_1.bin");
+        fs::copy(directory.join("ggml-tiny-q5_1.bin"), &artifact).unwrap();
+        let context = WhisperContext::new_with_params(
+            artifact.to_str().unwrap(),
+            WhisperContextParameters {
+                use_gpu: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(context.is_multilingual(), "wrong Whisper catalog artifact");
+        drop(context);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let engine = crate::whisper_engine::WhisperEngine::new_with_models_dir(Some(
+            models.path().to_path_buf(),
+        ))
+        .unwrap();
+        runtime.block_on(async {
+            engine.discover_models().await.unwrap();
+            engine.load_model("tiny-q5_1").await.unwrap();
+        });
+        let decode = |samples: &[f32]| {
+            runtime.block_on(async {
+                let desktop = engine
+                    .transcribe_audio(samples.to_vec(), Some("en".into()))
+                    .await
+                    .unwrap();
+                let (live, _, _) = engine
+                    .transcribe_audio_with_confidence(samples.to_vec(), Some("en".into()))
+                    .await
+                    .unwrap();
+                [desktop, live]
+            })
+        };
+        for (stem, expected) in [
+            ("luma", Some("We use Luma Zentro in the office.")),
+            (
+                "novera",
+                Some("Today we met with Novera Systems about our project."),
+            ),
+            ("control", None),
+        ] {
+            let bytes = fs::read(directory.join(format!("{stem}.f32"))).unwrap();
+            let samples: Vec<f32> = bytes
+                .chunks_exact(4)
+                .map(|s| f32::from_le_bytes(s.try_into().unwrap()))
+                .collect();
+            *PHRASES.write().unwrap() = Arc::from([]);
+            let baseline = decode(&samples);
+            *PHRASES.write().unwrap() = Arc::from(["Luma Zentro".into(), "Novera Systems".into()]);
+            let hinted = decode(&samples);
+            *PHRASES.write().unwrap() = Arc::from([]);
+            let cleared = decode(&samples);
+            eprintln!("multilingual {stem} before {baseline:?}, with hints {hinted:?}");
+            assert_eq!(cleared, baseline, "stale bias on {stem}");
+            for text in &baseline {
+                assert!(!text.trim().is_empty(), "empty baseline for {stem}");
+            }
+            match expected {
+                Some(sentence) => {
+                    for text in &hinted {
+                        assert_eq!(text.trim(), sentence, "catalog decode for {stem}");
+                    }
+                }
+                None => assert_eq!(hinted, baseline, "hints changed unrelated speech"),
             }
         }
         *PHRASES.write().unwrap() = original;

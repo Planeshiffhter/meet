@@ -4,8 +4,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 use whisper_rs::{
-    FullParams, WhisperContext, WhisperError, WhisperState, WhisperSysContext, WhisperSysState,
-    WhisperTokenData,
+    FullParams, SamplingStrategy, WhisperContext, WhisperError, WhisperState, WhisperSysContext,
+    WhisperSysState, WhisperTokenData,
 };
 
 use super::{
@@ -89,9 +89,63 @@ impl Decoder {
         bias
     }
 
+    /// Live and file transcriptions use the same hinted pass. A fallback
+    /// must recover the caller's original temperature *and* beam width.
+    pub(crate) fn transcribe_adaptive(
+        &self,
+        audio: &[f32],
+        language: Option<&str>,
+        configured_width: usize,
+        temperature: f32,
+    ) -> Result<WhisperState, WhisperError> {
+        let (code, translate) = match language {
+            None | Some("auto") => (None, false),
+            Some("auto-translate") => (None, true),
+            Some(code) => (Some(code), false),
+        };
+        let params = |hinted: bool| {
+            let mut params = FullParams::new(SamplingStrategy::BeamSearch {
+                beam_size: beam_size(configured_width, language, hinted),
+                patience: 1.0,
+            });
+            params.set_language(code);
+            params.set_translate(translate);
+            // Disable timestamp-based segment skipping but retain per-token times.
+            params.set_no_timestamps(true);
+            params.set_token_timestamps(true);
+            params.set_print_special(false);
+            params.set_print_progress(false);
+            params.set_print_realtime(false);
+            params.set_print_timestamps(false);
+            params.set_suppress_blank(true);
+            params.set_suppress_non_speech_tokens(true);
+            // The live hardware profile's sampling temperature can alter
+            // surrounding words even when the name itself is correct.
+            params.set_temperature(if hinted { 0.3 } else { temperature });
+            params.set_max_initial_ts(1.0);
+            params.set_entropy_thold(2.4);
+            params.set_logprob_thold(-1.0);
+            params.set_no_speech_thold(0.55);
+            params.set_max_len(200);
+            params.set_single_segment(false);
+            params
+        };
+        self.decode(params, audio, translate)
+    }
+
+    #[cfg(all(test, feature = "vocabulary-model-tests"))]
     pub(crate) fn transcribe(
         &self,
         params: FullParams<'_, '_>,
+        audio: &[f32],
+        translate: bool,
+    ) -> Result<WhisperState, WhisperError> {
+        self.decode(|_| params.clone(), audio, translate)
+    }
+
+    fn decode<'a, 'b>(
+        &self,
+        params: impl Fn(bool) -> FullParams<'a, 'b>,
         audio: &[f32],
         translate: bool,
     ) -> Result<WhisperState, WhisperError> {
@@ -100,7 +154,7 @@ impl Decoder {
         let bias = (!translate && !phrases.is_empty() && audio.iter().any(|v| v.abs() > 0.001))
             .then(|| self.compile(phrases.clone()));
         if let Some(bias) = bias.as_ref().filter(|bias| !bias.trie.is_empty()) {
-            let mut hinted = params.clone();
+            let mut hinted = params(true);
             // whisper_full_with_state runs synchronously and joins its decoder
             // workers before returning. This immutable snapshot lives until then.
             unsafe {
@@ -112,13 +166,13 @@ impl Decoder {
             const HOP: usize = 160;
             if bias.prompt.is_empty() || audio.len() + HOP >= 30 * 16_000 {
                 state.full(hinted, audio)?;
-                return Ok(state);
+            } else {
+                hinted.set_tokens(&bias.prompt);
+                let mut padded = Vec::with_capacity(audio.len() + HOP);
+                padded.resize(HOP, 0.);
+                padded.extend_from_slice(audio);
+                state.full(hinted, &padded)?;
             }
-            hinted.set_tokens(&bias.prompt);
-            let mut padded = Vec::with_capacity(audio.len() + HOP);
-            padded.resize(HOP, 0.);
-            padded.extend_from_slice(audio);
-            state.full(hinted, &padded)?;
             let mut transcript = String::new();
             for i in 0..state.full_n_segments()? {
                 transcript.push_str(&state.full_get_segment_text_lossy(i)?);
@@ -126,20 +180,20 @@ impl Decoder {
             if contains_hint(&transcript, &phrases) {
                 return Ok(state);
             }
-            // A prompt can also alter unrelated speech. If no complete
+            // Even trie-only hints can alter unrelated speech. If no complete
             // entry was decoded, use the original audio and parameters.
             drop(state);
             state = self.context.create_state()?;
         }
-        state.full(params, audio)?;
+        state.full(params(false), audio)?;
         Ok(state)
     }
 }
 
 /// Width one discards the competing spelling before the rest of the
 /// phrase is available. Leave unhinted and translated sessions unchanged.
-pub(crate) fn beam_size(configured: usize, language: Option<&str>) -> i32 {
-    if language != Some("auto-translate") && !snapshot().is_empty() {
+pub(super) fn beam_size(configured: usize, language: Option<&str>, hinted: bool) -> i32 {
+    if language != Some("auto-translate") && hinted {
         configured.max(2) as i32
     } else {
         configured as i32
@@ -192,6 +246,71 @@ unsafe extern "C" fn bias_logits(
 mod tests {
     use super::*;
     use std::ptr;
+
+    #[cfg(feature = "vocabulary-model-tests")]
+    #[test]
+    fn full_window_without_a_name_retries_with_original_parameters() {
+        use super::super::{PHRASES, SAVE};
+        use std::{cell::RefCell, fs, path::PathBuf};
+        use whisper_rs::WhisperContextParameters;
+
+        let _guard = SAVE.lock().unwrap();
+        let original = snapshot();
+        let directory = PathBuf::from(std::env::var_os("MEET_HOTWORD_TEST_DIR").unwrap());
+        let decoder = Decoder::new(
+            WhisperContext::new_with_params(
+                directory.join("ggml-tiny-q5_1.bin").to_str().unwrap(),
+                WhisperContextParameters {
+                    use_gpu: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        );
+        let mut audio: Vec<f32> = fs::read(directory.join("control.f32"))
+            .unwrap()
+            .chunks_exact(4)
+            .map(|s| f32::from_le_bytes(s.try_into().unwrap()))
+            .collect();
+        // With one extra feature hop the input would start another window.
+        audio.resize(30 * 16_000 - 160, 0.);
+        let passes = RefCell::new(Vec::new());
+        let decode = || {
+            let state = decoder
+                .decode(
+                    |hinted| {
+                        passes.borrow_mut().push(hinted);
+                        let mut params = FullParams::new(SamplingStrategy::BeamSearch {
+                            beam_size: if hinted { 2 } else { 1 },
+                            patience: 1.,
+                        });
+                        params.set_language(Some("en"));
+                        params.set_print_realtime(false);
+                        params.set_print_progress(false);
+                        params.set_no_timestamps(true);
+                        params
+                    },
+                    &audio,
+                    false,
+                )
+                .unwrap();
+            (0..state.full_n_segments().unwrap())
+                .map(|i| state.full_get_segment_text_lossy(i).unwrap())
+                .collect::<String>()
+        };
+        *PHRASES.write().unwrap() = Arc::from([]);
+        let baseline = decode();
+        assert_eq!(passes.take(), [false]);
+        assert!(!baseline.trim().is_empty());
+        *PHRASES.write().unwrap() = Arc::from(["Luma Zentro".into(), "Novera Systems".into()]);
+        let actual = decode();
+        *PHRASES.write().unwrap() = original;
+        assert_eq!(passes.take(), [true, false]);
+        assert_eq!(
+            actual, baseline,
+            "unrelated speech changed at the window boundary"
+        );
+    }
 
     #[test]
     fn prompt_acceptance_requires_a_whole_phrase() {

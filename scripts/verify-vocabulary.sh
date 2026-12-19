@@ -4,13 +4,17 @@ set -euo pipefail
 test_dir=$(mktemp -d)
 trap 'rm -rf -- "$test_dir"' EXIT
 whisper=whisper-en-q5_1.bin
+catalog=ggml-tiny-q5_1.bin
 if [[ -n "${MEET_HOTWORD_TEST_DIR:-}" ]]; then
   offline=$(realpath "$MEET_HOTWORD_TEST_DIR")
   ln -s "$offline/$whisper" "$test_dir/$whisper"
+  ln -s "$offline/$catalog" "$test_dir/$catalog"
   ln -s "$offline/parakeet" "$test_dir/parakeet"
 else
   curl --fail --silent --show-error --location --retry 3 --max-time 240 \
     'https://raw.githubusercontent.com/bnosac/audio.whisper/03904914c7dd3b35b15719a6b4901635dedcdbb9/inst/repo/ggml-tiny.en-q5_1.bin' -o "$test_dir/$whisper"
+  curl --fail --silent --show-error --location --retry 3 --max-time 240 \
+    'https://raw.githubusercontent.com/bnosac/audio.whisper/03904914c7dd3b35b15719a6b4901635dedcdbb9/inst/repo/ggml-tiny-q5_1.bin' -o "$test_dir/$catalog"
   curl --fail --silent --show-error --location --retry 3 --max-time 600 \
     'https://github.com/Kieirra/murmure-model/releases/download/1.0.0/parakeet-tdt-0.6b-v3-int8.zip' -o "$test_dir/parakeet.zip"
   (
@@ -35,6 +39,7 @@ done
 (
   cd "$test_dir"
   sha256sum --check <<'HASH'
+818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7  ggml-tiny-q5_1.bin
 c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b  whisper-en-q5_1.bin
 6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09  parakeet/encoder-model.int8.onnx
 eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70  parakeet/decoder_joint-model.int8.onnx
@@ -47,5 +52,7 @@ HASH
 )
 export MEET_HOTWORD_TEST_DIR="$test_dir"
 cargo test --locked -p meetily --lib --features vocabulary-model-tests audio::hotwords:: -- --nocapture --test-threads=1 2>&1 | tee "$test_dir/report"
-grep -Eq 'test result: ok\. (1[2-9]|[2-9][0-9]|[1-9][0-9]{2,}) passed; 0 failed; 0 ignored;' "$test_dir/report"
+grep -Eq 'test result: ok\. (1[4-9]|[2-9][0-9]|[1-9][0-9]{2,}) passed; 0 failed; 0 ignored;' "$test_dir/report"
 grep -Fq '::local_decoders_accept_vocabulary_changes_and_return_to_the_original_result ...' "$test_dir/report"
+grep -Fq '::multilingual_catalog_model_preserves_names_context_and_clearing ...' "$test_dir/report"
+grep -Fq '::full_window_without_a_name_retries_with_original_parameters ...' "$test_dir/report"
