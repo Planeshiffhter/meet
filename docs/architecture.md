@@ -74,3 +74,18 @@ For audio changes, start in the relevant subsystem:
 Local speech recognition is implemented through the Whisper and Parakeet providers under [audio/transcription/](../frontend/src-tauri/src/audio/transcription/). Whisper model discovery, downloads, loading, and cached context are managed by [whisper_engine.rs](../frontend/src-tauri/src/whisper_engine/whisper_engine.rs).
 
 Model directories and acceleration behavior depend on application configuration and the compiled backend. Use the current initialization and loading code as the source of truth rather than hardcoding storage paths or assuming runtime GPU fallback. See the [build instructions](BUILDING.md) and [GPU acceleration guide](GPU_ACCELERATION.md) for platform setup.
+
+### Enrolled voice profiles
+
+In Transcript settings, a speaker can enable a passphrase-protected vault, install pinned SpeechBrain ECAPA-TDNN and WeSpeaker ResNet34 ONNX models, sign the consent statement, and select a short local clip of their voice. The native service keeps names, signatures, and normalized embeddings in a single SQLite payload encrypted with AES-256-GCM. PBKDF2-HMAC-SHA-256 derives the key from the passphrase. The original media stays in its existing location and audio processing runs on-device. [Voice profile service](../frontend/src-tauri/src/voiceprints/mod.rs)
+
+Profile changes clear the settings dialog, the visible name list and pending unlock results. A reply from an earlier vault revision cannot repopulate the list or finish enabling a vault after it was disabled. Unlocking, enrollment and speaker matching wait for the change listener. If the listener fails, Meet clears names and blocks these operations. The disable-and-delete control remains available. Leaving a meeting or switching to recording clears its suggestions.
+
+On a saved meeting, **Match enrolled speakers** checks local audio excerpts against the profiles after an explicit confirmation. It selects timestamped segments of at least two seconds across all transcript pages and processes up to 12 excerpts per batch. Only sufficiently long, confidently matched excerpts get a suggested name in the current transcript view. Profile deletion and the disable control invalidate in-flight suggestions. Profiles stay on the device where they were enrolled.
+
+
+New enrollments store two normalized embeddings inside the same authenticated vault. ECAPA uses 80 Slaney bands over centered 1024-sample frames with 256-sample hops at 16 kHz. WeSpeaker retains its 25 ms Kaldi features. The models use separate feature spaces. A new profile requires a WeSpeaker cosine of at least 0.85, an ECAPA cosine of at least 0.80 and an unambiguous lead over competing profiles. Both scores are provisional. A weak or disputed match stays unnamed. Old profiles remain readable with their existing WeSpeaker checks. Re-enrollment is required to add an ECAPA vector because Meet never kept the original sample.
+
+Run `bash scripts/verify-voiceprints.sh` on a prepared Linux checkout. Supply `MEET_VOICEPRINT_TEST_DIR` with both pinned files to run offline. Tests use synthetic eSpeak NG clips at 16 kHz, truncated to the same four seconds as enrollment. The tests check rejection of an unrelated speaker, model disagreement, encrypted profile migration and tampering. They cannot establish named diarization error rate. No cross-device transfer is enabled by local consent.
+
+CI enables `voiceprints-model-tests` in the Rust test build after checking the model and fixture hashes. The script requires the named real-model cases to run, with zero ignored cases. The default offline library suite does not load these weights.

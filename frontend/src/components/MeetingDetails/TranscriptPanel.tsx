@@ -1,10 +1,11 @@
-"use client";
+'use client';
 
-import { Transcript, TranscriptSegmentData } from '@/types';
-import { TranscriptSourceExcerpt } from './TranscriptSourceExcerpt';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { VirtualizedTranscriptView } from '@/components/VirtualizedTranscriptView';
+import type { Transcript, TranscriptSegmentData } from '@/types';
 import { TranscriptButtonGroup } from './TranscriptButtonGroup';
-import { useMemo } from 'react';
+import { TranscriptSourceExcerpt } from './TranscriptSourceExcerpt';
+import { VoiceprintMatchDialog } from './VoiceprintMatchDialog';
 
 interface TranscriptPanelProps {
   transcripts: Transcript[];
@@ -53,13 +54,24 @@ export function TranscriptPanel({
   meetingFolderPath,
   onRefetchTranscripts,
 }: TranscriptPanelProps) {
+  const [speakerSuggestions, setSpeakerSuggestions] = useState<{
+    meetingId?: string;
+    labels: Map<string, string>;
+  }>();
+  const updateSuggestions = useCallback(
+    (labels: Map<string, string>) => {
+      setSpeakerSuggestions({ meetingId, labels });
+    },
+    [meetingId],
+  );
+
   // Convert transcripts to segments if pagination is not used but we want virtualization
   const convertedSegments = useMemo(() => {
     if (usePagination && segments) {
       return segments;
     }
     // Convert transcripts to segments for virtualization
-    return transcripts.map(t => ({
+    return transcripts.map((t) => ({
       id: t.id,
       timestamp: t.audio_start_time ?? 0,
       endTime: t.audio_end_time,
@@ -68,12 +80,23 @@ export function TranscriptPanel({
     }));
   }, [transcripts, usePagination, segments]);
 
+  const canMatch = Boolean(meetingId && meetingFolderPath && !isRecording && convertedSegments.length);
+  const labels =
+    canMatch && speakerSuggestions?.meetingId === meetingId ? speakerSuggestions?.labels : undefined;
+  // The revocation listener lives in the match dialog. Drop the names when
+  // leaving a meeting or whenever that listener is removed.
+  useEffect(() => {
+    setSpeakerSuggestions((current) => (canMatch && current?.meetingId === meetingId ? current : undefined));
+  }, [meetingId, canMatch]);
+
   return (
     <div className="flex h-full min-w-0 w-full bg-white flex-col relative @container">
       {/* Title area */}
       <div className="p-4 border-b border-gray-200">
         <TranscriptButtonGroup
-          transcriptCount={usePagination ? (totalCount ?? convertedSegments.length) : (transcripts?.length || 0)}
+          transcriptCount={
+            usePagination ? (totalCount ?? convertedSegments.length) : transcripts?.length || 0
+          }
           onCopyTranscript={onCopyTranscript}
           onOpenMeetingFolder={onOpenMeetingFolder}
           meetingId={meetingId}
@@ -81,6 +104,14 @@ export function TranscriptPanel({
           meetingFolderPath={meetingFolderPath}
           onRefetchTranscripts={onRefetchTranscripts}
         />
+        {meetingId && canMatch && (
+          <VoiceprintMatchDialog
+            key={meetingId}
+            meetingId={meetingId}
+            suggestionCount={labels?.size ?? 0}
+            onSuggestions={updateSuggestions}
+          />
+        )}
       </div>
 
       {meetingId && sourceSegmentId && (
@@ -91,6 +122,7 @@ export function TranscriptPanel({
       <div className="flex-1 overflow-hidden pb-4">
         <VirtualizedTranscriptView
           segments={convertedSegments}
+          speakerSuggestions={labels}
           isRecording={isRecording}
           isPaused={false}
           isProcessing={false}

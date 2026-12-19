@@ -163,6 +163,8 @@ jobs:
         run: cargo check --locked -p meetily --lib
       - name: Run deterministic audio decoder unit tests
         run: cargo test --locked -p meetily --lib audio::decoder::tests -- --test-threads=1
+      - name: Run local voice profile unit tests
+        run: bash scripts/verify-voiceprints.sh
       - name: Run meeting export validation tests
         run: cargo test --locked -p meetily --lib meeting_export::tests
 

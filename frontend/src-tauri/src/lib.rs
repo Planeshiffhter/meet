@@ -58,6 +58,7 @@ pub mod summary;
 mod summary_webhook;
 pub mod tray;
 pub mod utils;
+mod voiceprints;
 pub mod whisper_engine;
 
 use audio::{list_audio_devices, AudioDevice, trigger_audio_permission};
@@ -742,6 +743,15 @@ pub fn run() {
             get_transcription_status,
             read_audio_file,
             save_transcript,
+            voiceprints::voiceprint_status,
+            voiceprints::enable_voiceprints,
+            voiceprints::disable_voiceprints,
+            voiceprints::install_voiceprint_model,
+            voiceprints::list_voiceprints,
+            voiceprints::enroll_voiceprint,
+            voiceprints::delete_voiceprint,
+            voiceprints::voiceprint_segment_ids,
+            voiceprints::match_voiceprints,
             meeting_export::save_meeting_export,
             meeting_export::open_meeting_follow_up,
             doodle::doodle_sync,
