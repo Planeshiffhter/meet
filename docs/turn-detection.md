@@ -1,8 +1,14 @@
 # Local speech turn detection
 
-Meet's Tauri commands accept a live stream of mono 16 kHz PCM. Silero detects speech activity. Smart Turn can start scoring after 30 ms of silence. A semantic boundary requires at least 60 ms of quiet. An uncertain result leaves the turn open until speech resumes or the configurable silence timeout passes. The service keeps up to eight seconds of audio context in memory and returns timestamps and an optional completion probability.
+Meet's Tauri commands accept a live stream of mono 16 kHz PCM. Silero detects speech activity. Smart Turn can prepare a score on a voiced frame ending in at least 2.5 ms of quiet. Without a prepared score, a clean pause starts scoring after 30 ms. A semantic boundary requires at least 60 ms of quiet. An uncertain result leaves the turn open until speech resumes or the configurable silence timeout passes. The service keeps up to eight seconds of audio context in memory and returns timestamps and an optional completion probability.
 
 Download Smart Turn once with `install_turn_detection_model`. `turn_detection_model_installed` verifies the cached model using the pinned SHA-256. The model is Pipecat Smart Turn v3.2 CPU under BSD-2-Clause. [Pinned artifact](https://github.com/pipecat-ai/pipecat/blob/8ffe55125d16cd5260fb4decd8cab3857f5b2879/src/pipecat/audio/turn/smart_turn/data/smart-turn-v3.2-cpu.onnx)
+
+## Timing and cancellation
+
+A short quiet tail is only a scheduling hint. A prepared score expires on new sound or a continuation veto, and never advances the cursor. Preparation is limited to one attempt per 300 ms. If it fails, the ordinary pause check retries. On a full eight-second window the prediction excludes the oldest 30 ms so the context matches the next silent frame.
+
+Inference runs on the current processing call. It can add computation when a speaker resumes. The 60 ms decision interval measures input audio. To measure actual latency, feed 480 samples every 30 ms, serialize calls for the same stream, and measure from the final audible sample through delivery of the result. Include queued work on earlier frames. Report distribution, sample count and hardware separately from model confidence.
 
 ## Tauri commands
 

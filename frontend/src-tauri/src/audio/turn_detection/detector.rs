@@ -11,6 +11,10 @@ pub(super) const MAX_CHUNK_SAMPLES: usize = SAMPLE_RATE / 10;
 const MIN_VOICED_FRAMES: u64 = 4;
 const PRE_ROLL_SAMPLES: usize = 4 * FRAME_SAMPLES;
 const FIRST_CHECK_FRAMES: u64 = 2;
+// A short quiet tail is only a scheduling hint. Limit speculative work
+// to one attempt per 300 ms even on a rapid sequence of short pauses.
+const TAIL_SAMPLES: usize = SAMPLE_RATE / 400; // 2.5 ms at 16 kHz
+const PREPARE_INTERVAL: u64 = 300 / FRAME_MS;
 pub(super) const DEFAULT_COMPLETION_THRESHOLD: f32 = 0.85;
 
 // The text/intent provider can veto an early cut. It can never manufacture
@@ -163,6 +167,7 @@ pub(super) struct TurnDetector {
     silero: VadSession,
     smart_turn: Option<SmartTurn>,
     pending_score: Option<f32>,
+    next_prepare_frame: u64,
     hold_pause: bool,
     policy: TurnPolicy,
     history: VecDeque<f32>,
@@ -182,6 +187,7 @@ impl TurnDetector {
             silero: VadSession::new(config)?,
             smart_turn: Some(smart_turn),
             pending_score: None,
+            next_prepare_frame: 0,
             hold_pause: false,
             policy: TurnPolicy {
                 options,
@@ -290,14 +296,40 @@ impl TurnDetector {
         });
         let hold = intent == TurnIntent::Continuing;
         let veto = std::mem::replace(&mut self.hold_pause, first_quiet && hold) || hold;
-        // Start inference one frame earlier on a clean pause. The second
-        // quiet frame must still confirm the boundary. Resumed speech,
-        // newly audible samples or an intent veto discard the candidate.
+        // The normal VAD and intent policy still confirms both quiet
+        // frames. A tail prediction survives only uninterrupted silence.
         let silent = frame
             .iter()
             .all(|sample| sample.abs() <= super::model::QUIET);
         if first_quiet && silent && !hold {
-            self.pending_score = self.score();
+            self.pending_score = candidate.or_else(|| self.score());
+        } else if !hold
+            && !silent
+            && self.policy.frame >= self.next_prepare_frame
+            && self.policy.speech.as_ref().is_some_and(|span| {
+                span.voiced_frames >= MIN_VOICED_FRAMES
+                    && span.last_voiced_frame == self.policy.frame
+            })
+            && frame[FRAME_SAMPLES - TAIL_SAMPLES..]
+                .iter()
+                .all(|v| v.abs() <= super::model::QUIET)
+        {
+            self.next_prepare_frame = self.policy.frame + PREPARE_INTERVAL;
+            // Match the exact context at the next frame. The model trims
+            // trailing silence. Reserve room for the frame that would evict
+            // the oldest audio from the eight-second window.
+            let history = self.history.make_contiguous();
+            let start = history
+                .len()
+                .saturating_sub(CONTEXT_SAMPLES - FRAME_SAMPLES);
+            if let Some(model) = &mut self.smart_turn {
+                match model.probability(&history[start..]) {
+                    Ok(score) => self.pending_score = Some(score),
+                    Err(_) => {
+                        log::warn!("Early turn scoring failed. Retrying on confirmed silence.")
+                    }
+                }
+            }
         }
         let boundary = match action {
             FrameAction::Score if veto => None,
@@ -410,6 +442,78 @@ mod tests {
         assert_eq!(boundary.start_ms, 150);
         assert_eq!(boundary.decision_ms - boundary.speech_end_ms, 750);
         assert!((0..30).all(|_| policy.advance(0.01) == FrameAction::Wait));
+    }
+
+    #[cfg(feature = "smart-turn-model-tests")]
+    #[test]
+    fn a_scored_voice_tail_still_requires_two_quiet_frames_and_no_veto() {
+        let folder = std::path::PathBuf::from(std::env::var_os("MEET_TURN_TEST_DIR").unwrap());
+        let audio = std::fs::read(folder.join("finished.f32")).unwrap();
+        let mut samples: Vec<f32> = audio
+            .chunks_exact(4)
+            .map(|v| f32::from_le_bytes(v.try_into().unwrap()))
+            .collect();
+        let end = samples
+            .iter()
+            .rposition(|v| v.abs() > super::super::model::QUIET)
+            .unwrap()
+            + 1;
+        let cursor = end.div_ceil(FRAME_SAMPLES) * FRAME_SAMPLES;
+        samples.resize(cursor, 0.0);
+        let quiet = [0.; FRAME_SAMPLES];
+        let prepare = || {
+            let mut detector = TurnDetector::open(
+                &folder.join(super::super::model::MODEL_FILE),
+                TurnOptions::default(),
+            )
+            .unwrap();
+            let mut start = 0;
+            for chunk in samples.chunks_exact(FRAME_SAMPLES) {
+                let result = detector.ingest(start, chunk).unwrap();
+                assert!(result.turns.is_empty());
+                start = result.next_sample;
+            }
+            assert_eq!(start, cursor as u64);
+            let prepared = detector
+                .pending_score
+                .expect("score ready on last voiced frame");
+            assert!(prepared >= DEFAULT_COMPLETION_THRESHOLD);
+            (detector, start, prepared)
+        };
+        for veto in [None, Some(0), Some(1)] {
+            let (mut detector, mut start, prepared) = prepare();
+            for index in 0..2 {
+                let intent = if veto == Some(index) {
+                    TurnIntent::Continuing
+                } else {
+                    TurnIntent::Auto
+                };
+                let result = detector.ingest_with_intent(start, &quiet, intent).unwrap();
+                start = result.next_sample;
+                if index == 1 && veto.is_none() {
+                    assert_eq!(result.turns.len(), 1);
+                    let turn = &result.turns[0];
+                    assert_eq!(turn.reason, EndReason::Semantic);
+                    assert_eq!(turn.completion_probability, Some(prepared));
+                    assert_eq!(turn.decision_ms - turn.speech_end_ms, 60);
+                } else {
+                    assert!(result.turns.is_empty());
+                }
+            }
+            assert!(detector.pending_score.is_none());
+        }
+
+        // Repeating the voiced tail invalidates the old score. The cooldown
+        // also prevents a second speculative decode on the very next frame.
+        let (mut detector, start, _) = prepare();
+        let next_allowed = detector.next_prepare_frame;
+        let resumed = detector
+            .ingest(start, &samples[cursor - FRAME_SAMPLES..])
+            .unwrap();
+        assert!(resumed.turns.is_empty());
+        assert!(detector.pending_score.is_none());
+        assert_eq!(detector.next_prepare_frame, next_allowed);
+        assert!(next_allowed > detector.policy.frame);
     }
 
     #[cfg(feature = "smart-turn-model-tests")]
