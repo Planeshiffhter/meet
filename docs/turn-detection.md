@@ -59,14 +59,76 @@ async function observeTurns(chunks: AsyncIterable<Float32Array>, onTurn: (turn: 
 
 ## Pause handling and turn-intent integration
 
-Silero still processes every frame to maintain its recurrent state. Frames entirely at or below −60 dBFS count as quiet even if Silero is still responding to previous speech. The detector starts scoring after the first silent 30 ms frame when the signal is below −60 dBFS. It still waits for two consecutive quiet frames before emitting a semantic boundary. If the second frame contains audible samples the detector scores the updated signal. Resuming speech cancels the pending decision. A gap of at least 300 ms below −60 dBFS separates phrases for model context when the newer phrase has at least 120 ms of signal span. The last audible sample ends the feature window, even if the input ends partway through a hop. The ONNX session enables the high-precision x86 quantization path to avoid AVX2 saturation changing the decision. These adjustments only affect inference. The PCM cursor and reported turn timestamps cover the original speech.
+Silero still processes every frame to maintain its recurrent state. Frames entirely at or below −60 dBFS count as quiet even if Silero is still responding to previous speech. The first silent 30 ms frame reuses a prepared score or starts inference if none is available. It still waits for two consecutive quiet frames before emitting a semantic boundary. If the second frame contains audible samples the detector scores the updated signal. Resuming speech cancels the pending decision. A gap of at least 300 ms below −60 dBFS separates phrases for model context when the newer phrase has at least 120 ms of signal span. The last audible sample ends the feature window, even if the input ends partway through a hop. The ONNX session enables the high-precision x86 quantization path to avoid AVX2 saturation changing the decision. These adjustments only affect inference. The PCM cursor and reported turn timestamps cover the original speech.
 
 A caller with a text-based turn-intent decision can pass `turnIntent: "continuing"` on `push_turn_audio` to veto early completion. Supply the value on each chunk while the thought is unfinished. Decisions apply to frames completed by that call. A veto on either quiet frame suppresses the entire pause until speech resumes or the configured timeout expires. Omit the argument or use `"auto"` for normal acoustic detection. The caller cannot force an early boundary. Unknown intent values are rejected. This is a local hook for a future R38 caller. The app does not send transcripts or audio to R38.
 
 ## Reproducing the model tests
 
-From the root of a prepared Linux build, run `bash scripts/verify-smart-turn.sh`. The command verifies the pinned model and synthetic clips, runs the full turn suite including both model cases and checks that both cases ran. To use a local model, set `MEET_TURN_TEST_DIR` to the folder containing `smart-turn-v3.2-cpu.onnx`.
+From the root of a prepared Linux build, run `bash scripts/verify-smart-turn.sh`. The command verifies the pinned model and synthetic clips, enables `smart-turn-model-tests` and runs the full turn suite. All three real-model tests must run with zero ignores. They check the score threshold, completed versus unfinished speech, and cancellation of a prepared score when speech resumes or either quiet frame carries a veto. The default offline library suite does not load the weights. To use a local model, set `MEET_TURN_TEST_DIR` to the folder containing `smart-turn-v3.2-cpu.onnx`.
 
 The fixtures under `frontend/src-tauri/tests/fixtures/smart-turn` are synthetic eSpeak NG speech converted to 16 kHz mono little-endian float32 and losslessly compressed. They preserve the original failing inputs independent of the installed synthesizer version. The completed example says “Thank you for your time. Have a wonderful day.” with a pause between sentences. The incomplete example ends with “I think that we should probably go to the…”. These regressions cannot establish an end-to-end latency percentile, general cutoff reduction or R38 compatibility. Measure those separately using a labeled conversational corpus, real-time capture and representative devices.
 
-The mandatory CI command is `bash scripts/verify-smart-turn.sh`. It enables `smart-turn-model-tests` in the Rust test build after checking the model and fixture hashes. The script requires the named real-model cases to run, with zero ignored cases. The default offline library suite does not load these weights.
+## Replaying a completed turn through desktop IPC
+
+Use a disposable profile with the verified model installed. Run the model tests above, then prepare the same synthetic example and launch the desktop app from the repository root.
+
+```bash
+fixture_dir=$(mktemp -d)
+gzip -dc frontend/src-tauri/tests/fixtures/smart-turn/finished.f32.gz > "$fixture_dir/finished.f32"
+echo "$fixture_dir/finished.f32"
+pnpm --dir frontend run tauri:dev
+```
+
+In the desktop webview's developer console, run the following snippet and select only the printed file using the new file input. The replay checks the cursor, number of turns, reason, confidence and quiet interval. It measures wall time from the last audible sample through delivery of the IPC response.
+
+```js
+async function replayTurn(buffer) {
+  const invoke = window.__TAURI_INTERNALS__.invoke;
+  const input = new Float32Array(buffer);
+  let last = input.length;
+  while (last && Math.abs(input[last - 1]) <= Math.fround(0.001)) last--;
+  if (!last) throw new Error('No audible samples');
+  const pcm = new Float32Array(input.length + 16000);
+  pcm.set(input);
+  const streamId = await invoke('open_turn_detection', { options: null });
+  let finished = false;
+  try {
+    const events = [];
+    const start = performance.now();
+    for (let i = 0; i < pcm.length; i += 480) {
+      const samples = Array.from(pcm.subarray(i, i + 480));
+      const end = i + samples.length;
+      const delay = start + end / 16 - performance.now();
+      if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+      const result = await invoke('push_turn_audio', { streamId, startSample: i, samples });
+      const elapsedMs = performance.now() - start - last / 16;
+      if (result.nextSample !== end) throw new Error('Bad PCM cursor');
+      for (const turn of result.turns) events.push({ ...turn, elapsedMs });
+    }
+    const tail = await invoke('finish_turn_detection', { streamId, startSample: pcm.length });
+    finished = true;
+    const [event] = events;
+    if (events.length !== 1 || tail.turns.length || tail.nextSample !== pcm.length ||
+        event.reason !== 'semantic' || !(event.completionProbability >= 0.85) ||
+        event.decisionMs - event.speechEndMs !== 60 || event.elapsedMs < 0) {
+      throw new Error('Unexpected boundary or duplicate at end of stream');
+    }
+    return event;
+  } finally {
+    if (!finished) await invoke('close_turn_detection', { streamId });
+  }
+}
+const picker = document.createElement('input');
+picker.type = 'file';
+picker.onchange = async () => {
+  try {
+    console.table(await replayTurn(await picker.files[0].arrayBuffer()));
+  } finally {
+    picker.remove();
+  }
+};
+document.body.prepend(picker);
+```
+
+The debug replay includes scheduling and IPC overhead. Measure a release build separately on representative devices. For a timing comparison, open a fresh stream for each replay, keep other workloads fixed and record at least 30 observations per revision. Report the median, p95 and maximum of `elapsedMs`. Keep the sub-80 ms requirement open if the evidence misses the target or only covers a synthetic clip.
