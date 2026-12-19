@@ -6,7 +6,7 @@ source_dir="$PWD/vendor/silero-rs"
 fixtures="${MEET_SILERO_AUDIO_DIR:-$source_dir/tests/audio}"
 temp="$(mktemp -d)"
 trap 'rm -rf -- "$temp"' EXIT
-cp -R "$source_dir"/{src,models,benches,Cargo.toml,Cargo.lock} "$temp/"
+cp -R "$source_dir"/{src,models,benches,README.md,Cargo.toml,Cargo.lock} "$temp/"
 mkdir -p "$temp/tests/audio"
 cd "$temp"
 # This upstream tree contains the same six LFS object IDs as the vendor tree.
