@@ -93,6 +93,8 @@ class VerificationTests(unittest.TestCase):
             ("frontend/src-tauri/tests/fixtures/input.dat", [], []),
             ("frontend/pnpm-lock.yaml", ["  new-dependency: 1"], []),
             ("Cargo.lock", ["version = '0.1.0'"], []),
+            ("tools/runner/Cargo.lock", [], ["version = '0.1.0'"]),
+            ("tools/workflow/requirements.txt", ["numpy==1.0"], []),
         ]
         self.assertEqual(integrity.review_diff(files), {f[0] for f in files})
         vendor = ("vendor/silero-rs/src/lib.rs", ["pub fn analyze() {}"], [])
@@ -235,6 +237,44 @@ class VerificationTests(unittest.TestCase):
         del hits[name]
         with self.assertRaises(ValueError):
             frontend.enforce(hits)
+
+    def test_scan_includes_new_vendor_lock_and_only_changed_versions_in_existing_locks(self):
+        from contextlib import chdir
+        from tempfile import TemporaryDirectory
+        import subprocess
+        with TemporaryDirectory() as path, chdir(path):
+            def git(*args):
+                subprocess.run(["git", *args], check=True, capture_output=True)
+
+            def write(path, data):
+                file = Path(path)
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(data)
+
+            git("init")
+            locked = '[[package]]\nname="vad"\nversion="1.0"\nsource="registry+example"\n'
+            write("Cargo.lock", locked)
+            write("frontend/pnpm-lock.yaml", "packages: {'@scope/tool@1.2.3': {}}")
+            write("backend/requirements.txt", "fastapi==1.2.3")
+            write("tools/scorer/requirements.txt", "numpy==1.2.3")
+            git("add", ".")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.org", "commit", "-m", "base")
+            write("tools/scorer/requirements.txt", "numpy==1.2.4")
+            write("vendor/silero-rs/Cargo.lock", locked.replace("vad", "onnx"))
+            write("tools/client/pnpm-lock.yaml", "packages: {'new-client@2.0.0': {}}")
+            git("add", ".")
+            added = advisories.changes("HEAD")
+            self.assertEqual(added, {("rust", "onnx", "1.0"), ("pip", "numpy", "1.2.4"),
+                                     ("npm", "new-client", "2.0.0")})
+            with self.assertRaisesRegex(ValueError, "GHSA-fixture"):
+                advisories.review(added, lambda _, batch: {"GHSA-fixture"} if "onnx@1.0" in batch else set())
+            write("tools/scorer/requirements.txt", "numpy>=1.2.4")
+            with self.assertRaisesRegex(ValueError, "exact dependency"):
+                advisories.changes("HEAD")
+            write("tools/scorer/requirements.txt", "numpy==1.2.4")
+            git("rm", "Cargo.lock")
+            with self.assertRaisesRegex(ValueError, "Cargo.lock"):
+                advisories.changes("HEAD")
 
     def test_versions_and_dependency_advisories_fail_closed(self):
         check.versions("0.5.0", "0.5.0")

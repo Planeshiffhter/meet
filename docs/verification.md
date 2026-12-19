@@ -77,7 +77,7 @@ cargo build --locked -p meetily --bin meetily
 xvfb-run -a dbus-run-session -- python3 .github/quality/desktop.py
 ```
 
-For workflow and security checks, use the same tools and scope as CI. The dependency scan needs network access. For the interactive desktop pass use `pnpm --dir frontend run tauri:dev` after closing the automated app.
+For workflow and security checks, use the same tools and scope as CI. The dependency scan needs network access. Stage new manifests and lockfiles before running it. It checks new package versions in every tracked `Cargo.lock`, `pnpm-lock.yaml` and exactly pinned `requirements.txt`, including separate vendor builds. An unreadable or malformed inventory fails the scan. For the interactive desktop pass use `pnpm --dir frontend run tauri:dev` after closing the automated app.
 
 ```bash
 tools_dir=$(mktemp -d)

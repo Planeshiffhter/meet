@@ -63,7 +63,8 @@ def review_diff(changes):
         runtime = path.startswith(("frontend/src/", "frontend/src-tauri/", "llama-helper/src/", "backend/app/"))
         # Even an insertion can invalidate a test, for example an early
         # return before an existing assertion or an altered binary fixture.
-        if path.startswith(CONTROL) or is_test or old_test:
+        dependency = Path(path).name in {"Cargo.lock", "pnpm-lock.yaml", "requirements.txt", "Cargo.toml", "package.json"}
+        if path.startswith(CONTROL) or dependency or is_test or old_test:
             protected.add(path)
         if path.startswith("vendor/") and path.endswith(".rs"):
             runtime = True

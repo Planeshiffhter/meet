@@ -15,7 +15,7 @@ import yaml
 
 
 def inventory(path, data):
-    if path == "Cargo.lock":
+    if Path(path).name == "Cargo.lock":
         packages = tomllib.loads(data)["package"]
         return {("rust", p["name"], p["version"]) for p in packages if "source" in p}
     if path.endswith("yaml"):
@@ -67,9 +67,30 @@ def review(added, lookup=query):
     print(f"Checked {len(added)} newly resolved package versions against GitHub advisories")
 
 
-if __name__ == "__main__":
+def changes(base):
+    """Compare each tracked resolution file with its own prior contents."""
+    required = {"Cargo.lock", "frontend/pnpm-lock.yaml", "backend/requirements.txt"}
+    tracked = set(subprocess.check_output(["git", "ls-files", "-z"], text=True).split("\0"))
+    missing = required - tracked
+    if missing:
+        raise ValueError(f"Missing mandatory dependency files: {sorted(missing)}")
+    previous = set(subprocess.check_output(
+        ["git", "ls-tree", "-r", "--name-only", "-z", base], text=True
+    ).split("\0"))
     added = set()
-    for path in ("Cargo.lock", "frontend/pnpm-lock.yaml", "backend/requirements.txt"):
-        before = subprocess.check_output(["git", "show", sys.argv[1] + ":" + path], text=True)
-        added.update(inventory(path, Path(path).read_text()) - inventory(path, before))
-    review(added)
+    for path in sorted(tracked):
+        file = Path(path)
+        if file.name not in {"Cargo.lock", "pnpm-lock.yaml", "requirements.txt"}:
+            continue
+        if file.is_symlink() or not file.is_file():
+            raise ValueError(f"Missing or indirect dependency file: {path}")
+        before = set()
+        if path in previous:
+            original = subprocess.check_output(["git", "show", base + ":" + path], text=True)
+            before = inventory(path, original)
+        added.update(inventory(path, file.read_text()) - before)
+    return added
+
+
+if __name__ == "__main__":
+    review(changes(sys.argv[1]))
