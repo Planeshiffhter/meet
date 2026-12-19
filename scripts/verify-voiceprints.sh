@@ -28,5 +28,6 @@ CHECKSUMS
 )
 export MEET_VOICEPRINT_TEST_DIR="$test_dir"
 cargo test --locked -p meetily --lib --features voiceprints-model-tests voiceprints:: -- --nocapture --test-threads=1 2>&1 | tee "$test_dir/tests.log"
-grep -Eq 'test result: ok\. ([8-9]|[1-9][0-9]+) passed; 0 failed; 0 ignored;' "$test_dir/tests.log"
+grep -Eq 'test result: ok\. (9|[1-9][0-9]+) passed; 0 failed; 0 ignored;' "$test_dir/tests.log"
 grep -Fq '::pinned_model_matches_a_returning_synthetic_voice_and_rejects_another ...' "$test_dir/tests.log"
+grep -Fq '::a_late_enable_cannot_recreate_a_revoked_vault ... ok' "$test_dir/tests.log"

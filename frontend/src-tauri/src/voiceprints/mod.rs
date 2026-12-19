@@ -156,14 +156,23 @@ pub(crate) async fn enable_voiceprints<R: Runtime>(
 ) -> Result<(), String> {
     let passphrase = Zeroizing::new(passphrase);
     vault::validate_passphrase(&passphrase)?;
+    let revision = REVISION.load(Ordering::Acquire);
     let sealed = run_blocking(move || vault::seal(&[], &passphrase)).await?;
     let _guard = CHANGES.lock().await;
+    create_vault(state.db_manager.pool(), revision, sealed).await?;
+    notify_changed(&app);
+    Ok(())
+}
+
+// Called under CHANGES, which remains held until the revision is published.
+async fn create_vault(pool: &SqlitePool, revision: u64, sealed: Vec<u8>) -> Result<(), String> {
+    // A disable or another vault change may have completed while sealing.
+    require_revision(revision)?;
     let created = sqlx::query("INSERT INTO voiceprint_vault (id, sealed_profiles) VALUES (1, ?) ON CONFLICT(id) DO NOTHING")
-        .bind(sealed).execute(state.db_manager.pool()).await.map_err(|_| DB_ERROR)?;
+        .bind(sealed).execute(pool).await.map_err(|_| DB_ERROR)?;
     if created.rows_affected() != 1 {
         return Err("Voice profiles are already enabled.".into());
     }
-    notify_changed(&app);
     Ok(())
 }
 
@@ -467,6 +476,29 @@ pub(crate) async fn match_voiceprints<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_late_enable_cannot_recreate_a_revoked_vault() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let _guard = CHANGES.lock().await;
+        let before = REVISION.load(Ordering::Acquire);
+        // The enable operation began sealing before another window opted out.
+        // A disable invalidates pending operations even when no row exists.
+        let pending = create_vault(&pool, before, vec![1, 2, 3]);
+        REVISION.fetch_add(1, Ordering::AcqRel);
+        assert_eq!(pending.await.unwrap_err(), VAULT_CHANGED);
+        assert_eq!(read_vault(&pool).await.unwrap(), None);
+
+        let current = REVISION.load(Ordering::Acquire);
+        create_vault(&pool, current, vec![4, 5]).await.unwrap();
+        assert!(create_vault(&pool, current, vec![6]).await.is_err());
+        assert_eq!(read_vault(&pool).await.unwrap(), Some(vec![4, 5]));
+    }
 
     #[tokio::test]
     async fn migration_defaults_off_and_segments_are_scoped_to_the_meeting() {

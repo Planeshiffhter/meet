@@ -79,7 +79,7 @@ Model directories and acceleration behavior depend on application configuration 
 
 In Transcript settings, a speaker can enable a passphrase-protected vault, install pinned SpeechBrain ECAPA-TDNN and WeSpeaker ResNet34 ONNX models, sign the consent statement, and select a short local clip of their voice. The native service keeps names, signatures, and normalized embeddings in a single SQLite payload encrypted with AES-256-GCM. PBKDF2-HMAC-SHA-256 derives the key from the passphrase. The original media stays in its existing location and audio processing runs on-device. [Voice profile service](../frontend/src-tauri/src/voiceprints/mod.rs)
 
-Profile changes clear the settings dialog, the visible name list and pending unlock results. A reply from an earlier vault revision cannot repopulate the list.
+Profile changes clear the settings dialog, the visible name list and pending unlock results. A reply from an earlier vault revision cannot repopulate the list or finish enabling a vault after it was disabled. Unlocking, enrollment and speaker matching wait for the change listener. If the listener fails, Meet clears names and blocks these operations. The disable-and-delete control remains available. Leaving a meeting or switching to recording clears its suggestions.
 
 On a saved meeting, **Match enrolled speakers** checks local audio excerpts against the profiles after an explicit confirmation. It selects timestamped segments of at least two seconds across all transcript pages and processes up to 12 excerpts per batch. Only sufficiently long, confidently matched excerpts get a suggested name in the current transcript view. Profile deletion and the disable control invalidate in-flight suggestions. Profiles stay on the device where they were enrolled.
 

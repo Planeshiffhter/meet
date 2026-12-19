@@ -1,11 +1,11 @@
 'use client';
 
-import type { Transcript, TranscriptSegmentData } from '@/types';
-import { TranscriptSourceExcerpt } from './TranscriptSourceExcerpt';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { VirtualizedTranscriptView } from '@/components/VirtualizedTranscriptView';
+import type { Transcript, TranscriptSegmentData } from '@/types';
 import { TranscriptButtonGroup } from './TranscriptButtonGroup';
+import { TranscriptSourceExcerpt } from './TranscriptSourceExcerpt';
 import { VoiceprintMatchDialog } from './VoiceprintMatchDialog';
-import { useCallback, useMemo, useState } from 'react';
 
 interface TranscriptPanelProps {
   transcripts: Transcript[];
@@ -58,7 +58,6 @@ export function TranscriptPanel({
     meetingId?: string;
     labels: Map<string, string>;
   }>();
-  const labels = speakerSuggestions?.meetingId === meetingId ? speakerSuggestions?.labels : undefined;
   const updateSuggestions = useCallback(
     (labels: Map<string, string>) => {
       setSpeakerSuggestions({ meetingId, labels });
@@ -81,6 +80,15 @@ export function TranscriptPanel({
     }));
   }, [transcripts, usePagination, segments]);
 
+  const canMatch = Boolean(meetingId && meetingFolderPath && !isRecording && convertedSegments.length);
+  const labels =
+    canMatch && speakerSuggestions?.meetingId === meetingId ? speakerSuggestions?.labels : undefined;
+  // The revocation listener lives in the match dialog. Drop the names when
+  // leaving a meeting or whenever that listener is removed.
+  useEffect(() => {
+    setSpeakerSuggestions((current) => (canMatch && current?.meetingId === meetingId ? current : undefined));
+  }, [meetingId, canMatch]);
+
   return (
     <div className="flex h-full min-w-0 w-full bg-white flex-col relative @container">
       {/* Title area */}
@@ -96,7 +104,7 @@ export function TranscriptPanel({
           meetingFolderPath={meetingFolderPath}
           onRefetchTranscripts={onRefetchTranscripts}
         />
-        {meetingId && meetingFolderPath && !isRecording && convertedSegments.length > 0 && (
+        {meetingId && canMatch && (
           <VoiceprintMatchDialog
             key={meetingId}
             meetingId={meetingId}

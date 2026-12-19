@@ -13,7 +13,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { VOICEPRINTS_CHANGED, type VoiceprintStatus, type VoiceprintMatchBatch } from '@/lib/voiceprints';
+import { VOICEPRINTS_CHANGED, type VoiceprintMatchBatch, type VoiceprintStatus } from '@/lib/voiceprints';
 
 interface VoiceprintMatchDialogProps {
   meetingId: string;
@@ -27,6 +27,7 @@ export function VoiceprintMatchDialog({
   onSuggestions,
 }: VoiceprintMatchDialogProps) {
   const passwordId = useId();
+  const [monitor, setMonitor] = useState<'pending' | 'ready' | 'failed'>('pending');
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<VoiceprintStatus>();
   const [passphrase, setPassphrase] = useState('');
@@ -39,7 +40,8 @@ export function VoiceprintMatchDialog({
 
   useEffect(() => {
     let active = true;
-    const subscription = listen(VOICEPRINTS_CHANGED, () => {
+    setMonitor('pending');
+    const invalidate = () => {
       if (!active) return;
       request.current += 1;
       setOpen(false);
@@ -48,8 +50,18 @@ export function VoiceprintMatchDialog({
       setConfirmed(false);
       setResult('');
       onSuggestions(new Map());
-    });
-    void subscription.catch(() => {});
+    };
+    const subscription = listen(VOICEPRINTS_CHANGED, invalidate);
+    void subscription.then(
+      () => {
+        if (active) setMonitor('ready');
+      },
+      () => {
+        if (!active) return;
+        setMonitor('failed');
+        invalidate();
+      },
+    );
     return () => {
       active = false;
       request.current += 1;
@@ -73,6 +85,7 @@ export function VoiceprintMatchDialog({
   }, [open]);
 
   function changeOpen(next: boolean) {
+    if (next && monitor !== 'ready') return;
     request.current += 1;
     setStatus(undefined);
     setOpen(next);
@@ -84,7 +97,14 @@ export function VoiceprintMatchDialog({
 
   async function match(event: FormEvent) {
     event.preventDefault();
-    if (!status?.enabled || !status.modelInstalled || !confirmed || processed !== undefined) return;
+    if (
+      monitor !== 'ready' ||
+      !status?.enabled ||
+      !status.modelInstalled ||
+      !confirmed ||
+      processed !== undefined
+    )
+      return;
     const current = ++request.current;
     const password = passphrase;
     setPassphrase('');
@@ -96,7 +116,10 @@ export function VoiceprintMatchDialog({
     const suggestions = new Map<string, string>();
     let analyzed = 0;
     try {
-      const ids = await invoke<string[]>('voiceprint_segment_ids', { meetingId, confirmed });
+      const ids = await invoke<string[]>('voiceprint_segment_ids', {
+        meetingId,
+        confirmed,
+      });
       if (request.current !== current) return;
       if (!ids.length) throw new Error('This meeting has no timestamped segments at least two seconds long.');
       setTotal(ids.length);
@@ -129,9 +152,14 @@ export function VoiceprintMatchDialog({
 
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2">
-      <Button size="sm" variant="outline" onClick={() => changeOpen(true)}>
+      <Button size="sm" variant="outline" disabled={monitor !== 'ready'} onClick={() => changeOpen(true)}>
         Match enrolled speakers
       </Button>
+      {monitor === 'failed' && (
+        <p role="alert" className="text-sm text-red-700">
+          Cannot monitor voice profile changes. Reopen the meeting to retry.
+        </p>
+      )}
       {result && <output className="text-xs text-gray-600">{result}</output>}
       {suggestionCount > 0 && (
         <Button

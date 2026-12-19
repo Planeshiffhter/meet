@@ -13,7 +13,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { VOICEPRINTS_CHANGED, type VoiceprintStatus, type VoiceProfile } from '@/lib/voiceprints';
+import { VOICEPRINTS_CHANGED, type VoiceProfile, type VoiceprintStatus } from '@/lib/voiceprints';
 
 type Action =
   | { kind: 'enable' | 'unlock' | 'enroll' | 'disable' }
@@ -31,6 +31,7 @@ export function VoiceprintSettings() {
   const id = useId();
   const revision = useRef(0);
   const statusRequest = useRef(0);
+  const [monitor, setMonitor] = useState<'pending' | 'ready' | 'failed'>('pending');
   const [status, setStatus] = useState<VoiceprintStatus>();
   const [profiles, setProfiles] = useState<VoiceProfile[]>();
   const [action, setAction] = useState<Action>();
@@ -79,9 +80,19 @@ export function VoiceprintSettings() {
       clearForm();
       void refreshStatus();
     });
-    void subscription.catch(() => {
-      if (active) setStatusError('Cannot monitor voice profile changes. Reopen settings and retry.');
-    });
+    void subscription.then(
+      () => {
+        if (active) setMonitor('ready');
+      },
+      () => {
+        if (!active) return;
+        revision.current++;
+        setMonitor('failed');
+        setProfiles(undefined);
+        setAction(undefined);
+        clearForm();
+      },
+    );
     return () => {
       active = false;
       revision.current++;
@@ -91,7 +102,7 @@ export function VoiceprintSettings() {
   }, [clearForm, refreshStatus]);
 
   function openForm(next: Action) {
-    if (pending) return;
+    if (pending || (next.kind !== 'disable' && monitor !== 'ready')) return;
     clearForm();
     setAction(next);
   }
@@ -112,6 +123,7 @@ export function VoiceprintSettings() {
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!action || pending || !status) return;
+    if (action.kind !== 'disable' && monitor !== 'ready') return;
     if (action.kind === 'enable' && passphrase !== repeat) {
       setFormError('The passphrases do not match.');
       return;
@@ -132,7 +144,9 @@ export function VoiceprintSettings() {
           await refreshStatus();
           break;
         case 'unlock': {
-          const current = await invoke<VoiceProfile[]>('list_voiceprints', { passphrase });
+          const current = await invoke<VoiceProfile[]>('list_voiceprints', {
+            passphrase,
+          });
           if (request === revision.current) setProfiles(current);
           break;
         }
@@ -148,7 +162,10 @@ export function VoiceprintSettings() {
           break;
         }
         case 'delete':
-          await invoke('delete_voiceprint', { passphrase, profileId: action.profile.id });
+          await invoke('delete_voiceprint', {
+            passphrase,
+            profileId: action.profile.id,
+          });
           setProfiles(undefined);
           setMessage('Voice profile deleted.');
           break;
@@ -181,6 +198,11 @@ export function VoiceprintSettings() {
           encrypted on this device.
         </p>
       </div>
+      {monitor === 'failed' && (
+        <p role="alert" className="text-sm text-red-700">
+          Cannot monitor voice profile changes. Reopen settings to retry.
+        </p>
+      )}
       {statusError && (
         <p role="alert" className="text-sm text-red-700">
           {statusError}
@@ -194,7 +216,7 @@ export function VoiceprintSettings() {
       )}
       {!status && !statusError && <output className="text-sm text-gray-500">Loading voice profiles…</output>}
       {status && !status.enabled && (
-        <Button size="sm" onClick={() => openForm({ kind: 'enable' })}>
+        <Button size="sm" disabled={monitor !== 'ready'} onClick={() => openForm({ kind: 'enable' })}>
           Enable voice profiles
         </Button>
       )}
@@ -211,7 +233,11 @@ export function VoiceprintSettings() {
             </div>
           )}
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" disabled={!status.modelInstalled} onClick={() => openForm({ kind: 'enroll' })}>
+            <Button
+              size="sm"
+              disabled={monitor !== 'ready' || !status.modelInstalled}
+              onClick={() => openForm({ kind: 'enroll' })}
+            >
               Enroll your voice
             </Button>
             {profiles ? (
@@ -219,7 +245,12 @@ export function VoiceprintSettings() {
                 Lock profile list
               </Button>
             ) : (
-              <Button variant="outline" size="sm" onClick={() => openForm({ kind: 'unlock' })}>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={monitor !== 'ready'}
+                onClick={() => openForm({ kind: 'unlock' })}
+              >
                 Unlock profile list
               </Button>
             )}
