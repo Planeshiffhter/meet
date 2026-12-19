@@ -52,6 +52,9 @@ hipblas = ["whisper-rs/hipblas"]   # Linux: AMD ROCm HIP
 openblas = ["whisper-rs/openblas"] # Optimized BLAS (Auto-enabled on Windows/Linux)
 openmp = ["whisper-rs/openmp"]     # OpenMP parallel processing
 
+# Mandatory model suite in scripts/verify-vocabulary.sh. No effect on production code.
+vocabulary-model-tests = []
+
 [build-dependencies]
 tauri-build = { version = "2.3.0", features = [] }
 reqwest = { version = "0.11", features = ["blocking", "multipart", "json", "stream"] }
@@ -63,6 +66,7 @@ sha2 = "0.10"
 
 
 [dependencies]
+strsim = "0.10.0"
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 anyhow = "1.0"
@@ -208,5 +212,4 @@ tempfile = "3.3.0"
 infer = "0.15"
 criterion = { version = "0.5.1", features = ["async_tokio"] }
 memory-stats = "1.0"
-strsim = "0.10.0"
 futures = "0.3.31"

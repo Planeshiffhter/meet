@@ -10,6 +10,8 @@ use regex::Regex;
 use std::fs;
 use std::path::Path;
 
+use crate::audio::hotwords::{parakeet_bias, retry_target, TokenBias};
+
 pub type DecoderState = (Array3<f32>, Array3<f32>);
 
 const SUBSAMPLING_FACTOR: usize = 8;
@@ -41,6 +43,8 @@ pub enum ParakeetError {
     OutputNotFound(String),
     #[error("Failed to get tensor shape for input: {0}")]
     TensorShape(String),
+    #[error("Invalid Parakeet inference output in {0}")]
+    InvalidInference(&'static str),
     #[error("ONNX Runtime unavailable: {0}")]
     RuntimeUnavailable(String),
 }
@@ -117,16 +121,17 @@ impl ParakeetModel {
             regular_name
         };
 
+        // Avoid saturating U8S8 intermediate sums on AVX2. Keep graph execution
+        // sequential. Three independent sessions otherwise each create their
+        // own inter-op pool, including on CPU-constrained desktop machines.
+        let threads = intra_threads
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(2)));
         let mut builder = Session::builder()?
+            .with_config_entry("session.x64quantprecision", "1")?
             .with_optimization_level(GraphOptimizationLevel::Level3)?
             .with_execution_providers(providers)?
-            .with_parallel_execution(true)?;
-
-        if let Some(threads) = intra_threads {
-            builder = builder
-                .with_intra_threads(threads)?
-                .with_inter_threads(threads)?;
-        }
+            .with_parallel_execution(false)?
+            .with_intra_threads(threads)?;
 
         let session = builder.commit_from_file(model_dir.as_ref().join(&model_filename))?;
 
@@ -321,16 +326,44 @@ impl ParakeetModel {
         waveforms: &ArrayViewD<f32>,
         waveforms_len: &ArrayViewD<i64>,
     ) -> Result<Vec<TimestampedResult>, ParakeetError> {
+        let vocabulary = parakeet_bias(&self.vocab, self.blank_idx);
+        self.recognize_with_bias(
+            waveforms,
+            waveforms_len,
+            vocabulary.as_ref().map(|(trie, _)| trie),
+        )
+    }
+
+    fn recognize_with_bias(
+        &mut self,
+        waveforms: &ArrayViewD<f32>,
+        waveforms_len: &ArrayViewD<i64>,
+        vocabulary: Option<&TokenBias>,
+    ) -> Result<Vec<TimestampedResult>, ParakeetError> {
+        // Reject corrupt input rather than returning a plausible empty transcript.
+        if waveforms.iter().any(|s| !s.is_finite()) {
+            return Err(ParakeetError::InvalidInference("waveform"));
+        }
         // Preprocess and encode
         let (features, features_lens) = self.preprocess(waveforms, waveforms_len)?;
+        if features.iter().any(|v| !v.is_finite()) {
+            return Err(ParakeetError::InvalidInference("preprocessor features"));
+        }
         let (encoder_out, encoder_out_lens) =
             self.encode(&features.view(), &features_lens.view())?;
-
+        if encoder_out.ndim() != 3
+            || encoder_out.shape()[0] != waveforms_len.len()
+            || encoder_out_lens.len() != waveforms_len.len()
+            || encoder_out.iter().any(|v| !v.is_finite())
+        {
+            return Err(ParakeetError::InvalidInference("encoder"));
+        }
         // Decode for each batch item
         let mut results = Vec::new();
         for (encodings, &encodings_len) in encoder_out.outer_iter().zip(encoder_out_lens.iter()) {
+            let frames = checked_frames(encodings_len, encodings.shape()[0])?;
             let (tokens, timestamps) =
-                self.decode_sequence(&encodings.view(), encodings_len as usize)?;
+                self.decode_sequence(&encodings.view(), frames, vocabulary)?;
             let result = self.decode_tokens(tokens, timestamps);
             results.push(result);
         }
@@ -342,6 +375,7 @@ impl ParakeetModel {
         &mut self,
         encodings: &ArrayViewD<f32>, // [time_steps, 1024]
         encodings_len: usize,
+        vocabulary: Option<&TokenBias>,
     ) -> Result<(Vec<i32>, Vec<usize>), ParakeetError> {
         let mut prev_state = self.create_decoder_state()?;
         let mut tokens = Vec::new();
@@ -354,25 +388,29 @@ impl ParakeetModel {
             let encoder_step = encodings.slice(ndarray::s![t, ..]);
             // Convert to dynamic dimension to match decode_step parameter type
             let encoder_step_dyn = encoder_step.to_owned().into_dyn();
-            let (probs, new_state) =
+            let (mut probs, new_state) =
                 self.decode_step(&tokens, &prev_state, &encoder_step_dyn.view())?;
 
             // For TDT models, split output into vocab logits and duration logits
             // output[:vocab_size] = vocabulary logits
             // output[vocab_size:] = duration logits
-            let vocab_logits_slice = probs.as_slice().ok_or_else(|| {
+            let is_tdt = probs.len() > self.vocab_size;
+            let vocab_logits_slice = probs.as_slice_mut().ok_or_else(|| {
                 ParakeetError::Shape(ndarray::ShapeError::from_kind(
                     ndarray::ErrorKind::IncompatibleShape,
                 ))
             })?;
 
-            let is_tdt = probs.len() > self.vocab_size;
+            validate_logits(vocab_logits_slice, self.vocab_size)?;
             let (vocab_logits, duration_logits) = if is_tdt {
-                let (v, d) = vocab_logits_slice.split_at(self.vocab_size);
+                let (v, d) = vocab_logits_slice.split_at_mut(self.vocab_size);
                 (v, Some(d))
             } else {
                 (vocab_logits_slice, None)
             };
+            if let Some(vocabulary) = vocabulary {
+                vocabulary.apply(vocab_logits, &tokens, true, self.blank_idx);
+            }
 
             // Get argmax token from vocabulary logits only
             let token = vocab_logits
@@ -463,17 +501,34 @@ impl ParakeetModel {
         &mut self,
         samples: Vec<f32>,
     ) -> Result<TimestampedResult, ParakeetError> {
+        let vocabulary = parakeet_bias(&self.vocab, self.blank_idx);
+        let bias = vocabulary.as_ref().map(|(trie, _)| trie);
+        let first = self.decode_samples(&samples, bias)?;
+        let Some((_, phrases)) = &vocabulary else {
+            return Ok(first);
+        };
+        retry_verified_name(&samples, first, phrases, |shifted| {
+            self.decode_samples(shifted, bias)
+        })
+    }
+
+    fn decode_samples(
+        &mut self,
+        samples: &[f32],
+        bias: Option<&TokenBias>,
+    ) -> Result<TimestampedResult, ParakeetError> {
         let batch_size = 1;
         let samples_len = samples.len();
 
         // Create waveforms array [batch_size, samples_len]
-        let waveforms = Array2::from_shape_vec((batch_size, samples_len), samples)?.into_dyn();
+        let waveforms =
+            ndarray::ArrayView2::from_shape((batch_size, samples_len), samples)?.into_dyn();
 
         // Create waveforms_lens array [batch_size] with the actual length
         let waveforms_lens = Array1::from_vec(vec![samples_len as i64]).into_dyn();
 
         // Run recognition to get detailed results
-        let results = self.recognize_batch(&waveforms.view(), &waveforms_lens.view())?;
+        let results = self.recognize_with_bias(&waveforms, &waveforms_lens.view(), bias)?;
 
         // Extract the first (and only) result
         let timestamped_result = results.into_iter().next().ok_or_else(|| {
@@ -484,5 +539,170 @@ impl ParakeetModel {
         })?;
 
         Ok(timestamped_result)
+    }
+}
+
+/// Shift a short, unambiguous near miss by a quarter of an 80 ms encoder
+/// step. A second alignment is only justified if the first retry independently
+/// suggests the same complete sentence. Never manufacture output tokens.
+fn retry_verified_name(
+    samples: &[f32],
+    first: TimestampedResult,
+    phrases: &[String],
+    mut decode: impl FnMut(&[f32]) -> Result<TimestampedResult, ParakeetError>,
+) -> Result<TimestampedResult, ParakeetError> {
+    const RATE: usize = 16_000;
+    const QUARTER: usize = (RATE as f32 * WINDOW_SIZE) as usize * SUBSAMPLING_FACTOR / 4;
+    if samples.len() > RATE * 30 {
+        return Ok(first);
+    }
+    let Some(expected) = retry_target(&first.text, phrases) else {
+        return Ok(first);
+    };
+    let mut shifted = Vec::with_capacity(samples.len() + 2 * QUARTER);
+    for offset in [QUARTER, 2 * QUARTER] {
+        shifted.clear();
+        shifted.resize(offset, 0.);
+        shifted.extend_from_slice(samples);
+        let mut result = decode(&shifted)?;
+        #[cfg(all(test, feature = "vocabulary-model-tests"))]
+        eprintln!(
+            "Synthetic retry at {offset} samples: {:?} -> {:?}",
+            first.text, result.text
+        );
+        if result.text == expected {
+            for time in &mut result.timestamps {
+                *time = (*time - offset as f32 / RATE as f32)
+                    .clamp(0., samples.len() as f32 / RATE as f32);
+            }
+            return Ok(result);
+        }
+        if offset == QUARTER && retry_target(&result.text, phrases).as_ref() != Some(&expected) {
+            break;
+        }
+    }
+    Ok(first)
+}
+
+fn checked_frames(count: i64, available: usize) -> Result<usize, ParakeetError> {
+    usize::try_from(count)
+        .ok()
+        .filter(|&n| n <= available)
+        .ok_or(ParakeetError::InvalidInference("encoded length"))
+}
+
+fn validate_logits(logits: &[f32], vocab_size: usize) -> Result<(), ParakeetError> {
+    if (logits.len() != vocab_size && logits.len() != vocab_size + TDT_DURATIONS.len())
+        || logits.iter().any(|v| v.is_nan() || *v == f32::INFINITY)
+        || !logits[..vocab_size].iter().any(|v| v.is_finite())
+        || (logits.len() > vocab_size && !logits[vocab_size..].iter().any(|v| v.is_finite()))
+    {
+        return Err(ParakeetError::InvalidInference("decoder logits"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod inference_tests {
+    use super::*;
+
+    fn transcript(text: &str) -> TimestampedResult {
+        TimestampedResult {
+            text: text.into(),
+            timestamps: vec![0., 0.12, 1.02],
+            tokens: vec!["start".into(), "name".into(), "end".into()],
+        }
+    }
+
+    #[test]
+    fn second_alignment_requires_the_same_target_and_preserves_decoder_timing() {
+        let phrases = ["Luma Zentro".to_string()];
+        let audio = vec![0.25; 16_000];
+        let mut offsets = Vec::new();
+        let result = retry_verified_name(
+            &audio,
+            transcript("We use Luma and Troy in the office."),
+            &phrases,
+            |shifted| {
+                let offset = shifted.len() - audio.len();
+                offsets.push(offset);
+                assert!(shifted[..offset].iter().all(|&v| v == 0.));
+                assert_eq!(&shifted[offset..], audio.as_slice());
+                let mut found = transcript(if offset == 320 {
+                    "We use Luma Ventro in the office."
+                } else {
+                    "We use Luma Zentro in the office."
+                });
+                found.tokens[1] = format!("decoded at {offset}");
+                Ok(found)
+            },
+        )
+        .unwrap();
+        assert_eq!(offsets, [320, 640]);
+        assert_eq!(result.text, "We use Luma Zentro in the office.");
+        assert_eq!(result.tokens[1], "decoded at 640");
+        assert_eq!(result.timestamps[0], 0.);
+        assert!((result.timestamps[1] - 0.08).abs() < 0.0001);
+        assert!((result.timestamps[2] - 0.98).abs() < 0.0001);
+    }
+
+    #[test]
+    fn name_retries_stop_on_changed_context_or_exhausted_bound_and_propagate_errors() {
+        let phrases = ["Cedar Westfield".to_string()];
+        let first = transcript("With Cedar Westfiel today");
+        for (retry, count) in [
+            ("With Cedar Westfield tomorrow", 1),
+            ("With Cedar Westfiel tomorrow", 1),
+            ("With Cedar Westfild today", 2),
+        ] {
+            let mut calls = 0;
+            let result = retry_verified_name(&[0.2; 1200], first.clone(), &phrases, |_| {
+                calls += 1;
+                Ok(transcript(retry))
+            })
+            .unwrap();
+            assert_eq!(calls, count);
+            assert_eq!(result.text, first.text);
+            assert_eq!(result.timestamps, first.timestamps);
+        }
+        let mut calls = 0;
+        let confirmed = retry_verified_name(&[0.2; 1200], first.clone(), &phrases, |_| {
+            calls += 1;
+            Ok(transcript("With Cedar Westfield today"))
+        })
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(confirmed.text, "With Cedar Westfield today");
+        assert_eq!(confirmed.timestamps[2], 1200. / 16_000.);
+        let long = retry_verified_name(&vec![0.1; 480_001], first.clone(), &phrases, |_| {
+            panic!("unexpected retry on long audio")
+        })
+        .unwrap();
+        assert_eq!(long.text, first.text);
+        let failure = retry_verified_name(&[0.2; 1200], first, &phrases, |_| {
+            Err(ParakeetError::InvalidInference("retry"))
+        });
+        assert!(matches!(
+            failure,
+            Err(ParakeetError::InvalidInference("retry"))
+        ));
+    }
+
+    #[test]
+    fn rejects_impossible_lengths_and_nonfinite_decoder_outputs_before_argmax() {
+        assert_eq!(checked_frames(3, 3).unwrap(), 3);
+        assert!(checked_frames(-1, 3).is_err());
+        assert!(checked_frames(4, 3).is_err());
+        assert!(validate_logits(&[0., f32::NEG_INFINITY, 1.], 3).is_ok());
+        assert!(validate_logits(&[1., 2., 3., 4., 5., 6., 7., 8.], 3).is_ok());
+        for bad in [
+            vec![0., 1.],
+            vec![0.; 4],
+            vec![0., f32::NAN, 1.],
+            vec![f32::NEG_INFINITY; 3],
+            vec![1., 2., 3., 0., 0., 0., 0., f32::INFINITY],
+        ] {
+            assert!(validate_logits(&bad, 3).is_err());
+        }
     }
 }
