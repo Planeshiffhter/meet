@@ -1,34 +1,31 @@
-> Use synthetic or redacted examples in screenshots, recordings, transcripts, and logs. Do not include private meeting content or credentials.
+## Mandatory verification
 
-## What and why
+Read [the guide](https://github.com/Planeshiffhter/meet/issues/12). Use synthetic or redacted evidence. Keep incomplete work in draft.
 
-<!-- Describe the problem and the focused change.
-Call out breaking changes, stored-data migrations, or privacy/permission changes when applicable. -->
+### Scope and acceptance
+<!-- Link the issue and tracker row, related PRs and duplicate search. Map each acceptance criterion to implementation, test and pass/fail/blocked. -->
 
-## Related work
+### Environment
+<!-- Give the OS, toolchain, device, model, test data provenance and base revision. -->
 
-<!-- Link existing issues/discussions and any overlapping PRs. If none apply, say so.
-Explain what differs if a related PR exists. Do not create an issue just to fill this section. -->
+### Commands
+<!-- Paste the exact commands and manual steps, including the desktop path. -->
 
-- [ ] I searched open and closed issues and PRs for the same problem or change.
+### Observed results
+<!-- Give expected vs actual values, counts and sanitized logs, CI links, screenshots or recordings. -->
 
-## Verification
+### Regression evidence
+<!-- Show the original failing input or deliberate negative control, the new assertion and the passing result. -->
 
-<!-- Report only checks you actually ran. Provide evidence relevant to the change:
-- UI: screenshots or a short demonstration.
-- Bug fix: reproduction and fixed behavior, with regression coverage where practical.
-- Audio/transcription: relevant device, model, and platform details plus observed output.
-- Performance: reproducible before/after measurements.
-- Docs/configuration: relevant link, instruction, or configuration checks; no app recording required.
--->
+### Remaining gaps
+<!-- List omissions and skipped tests with reasons. State explicitly if none remain. -->
 
-- Environment/platform:
-- Commands or manual steps:
-- Observed results:
-- Not tested and why:
+### Risk and rollback
+<!-- Address permissions, privacy, migrations, dependencies, compatibility, resource limits, docs and recovery. -->
 
-## Before review
+## Required checklist
 
-- [ ] I reviewed and understand the submitted changes.
-- [ ] This PR follows the [contribution guide](https://github.com/Planeshiffhter/meet/blob/main/CONTRIBUTING.md) and targets `main`.
-- [ ] Related documentation is updated, or I explained why none is needed.
+- [ ] I mapped every acceptance criterion to evidence.
+- [ ] I ran the listed tests and reviewed their assertions.
+- [ ] I documented unverified scope, risks and rollback.
+- [ ] I checked related work and followed the mandatory guide.

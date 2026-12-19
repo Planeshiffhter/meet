@@ -2,6 +2,12 @@
 
 Thank you for contributing to Meet! Current application work belongs in `frontend/` and its Rust/Tauri core; `backend/` is an unsupported legacy archive.
 
+## Mandatory feature implementation and testing
+
+Every contributor and AI agent must follow the [Mandatory Feature Implementation, Testing & Verification Guide](docs/verification.md) and [pinned issue #12](https://github.com/Planeshiffhter/meet/issues/12). Map every requirement to the real entry point, implementation, evidence and observed outcome. Reproduce defects before fixing them. Include unit, integration, end-to-end, negative and regression tests, review security and resource bounds, and run the applicable platform, migration, concurrency, dependency and model checks. Follow the guide's exact local commands and complete the [PR checklist](.github/pull_request_template.md).
+
+Keep incomplete or unverified work in draft. Never lower coverage, hide errors, remove protection or replace assertions to get a passing build. Preserve named regressions in the [test inventory](.github/quality/expected-tests.json) and run the exact CI commands. Record blocked checks and review the actual acceptance path even when CI is green. Changes to the policy or existing tests require independent review of the current commit. Keep this section, the guide, the issue and the checklist consistent. See [the audit](docs/quality-audit.md) for concrete failures and limits.
+
 ## Before You Start
 
 > [!IMPORTANT]
@@ -56,10 +62,10 @@ Thank you for contributing to Meet! Current application work belongs in `fronten
 
 ### Development Process
 
-1. Always start your work from the `devtest` branch
+1. Start from the latest `main` branch
 2. Create a new branch for each feature/fix
 3. Make your changes
-4. Write or update tests as needed
+4. Add executable assertions for every changed behavior and failure path
 5. Run relevant checks and record any platform or hardware limitations
 6. Update documentation if necessary
 
@@ -116,10 +122,10 @@ Types:
 
 ## Testing
 
-- Add or update regression coverage for changed behavior where practical.
+- Add regression coverage for every reproducible defect. Record a failing control and the fixed result.
 - Run checks relevant to the affected code and exercise the changed path.
 - State the commands, platform, and observed results in the PR, along with checks you could not run. Do not claim a build, test, or hardware check passed without running it.
-- Documentation-only changes do not need application tests; check their links and any changed instructions or configuration.
+- For documentation-only changes, verify links, instructions and configuration. CI still runs the full gate.
 
 ## Documentation
 
