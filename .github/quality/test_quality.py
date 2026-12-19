@@ -73,6 +73,34 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(integrity.review_diff([("frontend/package.json", ['"build": "true"'], [])]),
                          {"frontend/package.json"})
 
+    def test_only_assertions_in_exercised_locations_count_for_runtime_changes(self):
+        change = ("frontend/src/lib/amount.ts", ["export const count = () => 42"], [])
+        assertion = ["expect(count()).toBe(42)"]
+        for path in ("scratch/tests/unrun.js", "frontend/src/hidden.test.ts",
+                     "frontend/tests/unused.ts", "docs/notes.test.mjs",
+                     "frontend/src-tauri/tests/unbuilt.rs", "vendor/demo/tests/orphan.rs"):
+            lines = ["assert_eq!(count(), 42);"] if path.endswith(".rs") else assertion
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "regression assertions"):
+                integrity.review_diff([change, (path, lines, [])])
+        for path in ("frontend/tests/counter.test.ts", "frontend/tests/ui/counter.spec.tsx",
+                     "frontend/tests/lib/onboarding-summary-model.test.mjs"):
+            with self.subTest(path=path):
+                self.assertIn(path, integrity.review_diff([change, (path, assertion, [])]))
+
+    def test_additive_test_bypasses_and_unreviewed_build_inputs_need_approval(self):
+        files = [
+            ("frontend/tests/amount.test.ts", ["    return"], []),
+            ("frontend/src-tauri/tests/fixtures/input.dat", [], []),
+            ("frontend/pnpm-lock.yaml", ["  new-dependency: 1"], []),
+            ("Cargo.lock", ["version = '0.1.0'"], []),
+        ]
+        self.assertEqual(integrity.review_diff(files), {f[0] for f in files})
+        vendor = ("vendor/silero-rs/src/lib.rs", ["pub fn analyze() {}"], [])
+        with self.assertRaisesRegex(ValueError, "regression assertions"):
+            integrity.review_diff([vendor])
+        test = ("frontend/src-tauri/src/audio/vad.rs", ["assert_eq!(input.len(), 480);"], [])
+        self.assertIn(vendor[0], integrity.review_diff([vendor, test]))
+
     def test_git_diff_protects_multiline_native_expectations(self):
         from tempfile import TemporaryDirectory
         import subprocess

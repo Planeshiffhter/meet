@@ -25,7 +25,10 @@ DISABLE = re.compile(
     r"|\bassert!\s*\(\s*true\s*[,)]|\bexpect\s*\(\s*(true|false|null)\s*\)\s*\.to(?:Be|Equal)\(\s*\1\s*\)"
     r"|\bassert_eq!\s*\(\s*(\w+)\s*,\s*\2\s*[,)]"
 )
-CONTROL = (".github/workflows/", ".github/quality/", ".github/CODEOWNERS",
+NATIVE_SOURCES = ("frontend/src-tauri/src/", "llama-helper/src/")
+FRONTEND_SUITE = re.compile(r"frontend/tests/(?:.*/)?[^/]+\.(?:test|spec)\.[cm]?[jt]sx?")
+CONTROL = ("vendor/", "Cargo.lock", "frontend/pnpm-lock.yaml", "frontend/src-tauri/.cargo/",
+           ".github/workflows/", ".github/quality/", ".github/CODEOWNERS",
            ".github/pull_request_template.md", ".github/verify-portable-ggml",
            "docs/verification.md", "AGENTS.md", "CONTRIBUTING.md", "frontend/biome.json",
            "frontend/tsconfig.json", "frontend/bunfig.toml", "frontend/next.config",
@@ -58,22 +61,25 @@ def review_diff(changes):
         old_test, new_assertions = metadata[0] if metadata else (False, added)
         is_test = bool(TEST.search(path))
         runtime = path.startswith(("frontend/src/", "frontend/src-tauri/", "llama-helper/src/", "backend/app/"))
-        if path.startswith(CONTROL) or old_test:
+        # Even an insertion can invalidate a test, for example an early
+        # return before an existing assertion or an altered binary fixture.
+        if path.startswith(CONTROL) or is_test or old_test:
             protected.add(path)
+        if path.startswith("vendor/") and path.endswith(".rs"):
+            runtime = True
         if runtime and not is_test:
             implementation = True
         if runtime or is_test:
             if DISABLE.search("\n".join(added)):
                 raise ValueError("New skip, suppression, placeholder or trivial assertion in " + path)
-            if is_test or path.endswith(".rs"):
-                check = RUST_CHECK if path.endswith(".rs") else SCRIPT_CHECK
-                if any(check.search(line) for line in new_assertions):
-                    tests = True
-                # Protect edits to existing tests, including multiline expected values.
-                if is_test and any(line.strip() for line in removed):
-                    protected.add(path)
-                if path.endswith(".rs") and any(ASSERT.search(line) for line in removed):
-                    protected.add(path)
+            # Keep this aligned with frontend.run and the native Cargo targets.
+            # A test-looking path alone says nothing about whether CI runs it.
+            if FRONTEND_SUITE.fullmatch(path):
+                tests |= any(SCRIPT_CHECK.search(line) for line in new_assertions)
+            if path.startswith(NATIVE_SOURCES) and path.endswith(".rs"):
+                tests |= any(RUST_CHECK.search(line) for line in new_assertions)
+            if path.endswith(".rs") and any(ASSERT.search(line) for line in removed):
+                protected.add(path)
     if implementation and not tests:
         raise ValueError("Runtime changes need executable regression assertions")
     return protected
@@ -108,12 +114,13 @@ def changes(base, head=None):
                 elif line.startswith(" "):
                     lineno += 1
         old_test, assertions = False, added
-        if path.endswith(".rs") and path.startswith(("frontend/src-tauri/", "llama-helper/")):
+        if path.endswith(".rs") and path.startswith(NATIVE_SOURCES):
             if removed:
                 old_test = bool(RUST_TEST.search(git("show", f"{base}:{path}")))
-            if added and not TEST.search(path):
+            if added:
                 source = Path(path).read_text() if head is None else git("show", f"{head}:{path}")
                 first = RUST_TEST.search(source)
+                old_test = old_test or bool(first)
                 start = source.count("\n", 0, first.start()) + 1 if first else None
                 assertions = [line for row, line in zip(positions, added) if start and row > start]
         yield path, added, removed, (old_test, assertions)

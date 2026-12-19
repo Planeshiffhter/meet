@@ -27,7 +27,9 @@ An assertion such as “returned something” misses a wrong meeting, a stale pa
 
 The [test inventory](../.github/quality/expected-tests.json) lists required passing Rust, Bun and Node cases by name. A replacement test with a different name cannot compensate for a missing regression. When adding an acceptance test, record its stable identifier in the inventory. Exercise the exact CI command, including its filters and report checks. Cargo accepts one positional test filter. For multiple filters use `cargo test --locked -p meetily --lib -- first_filter second_filter --test-threads=1` and verify that every intended case actually ran. A zero-case result fails verification.
 
-Treat test renames, expected-value edits, fixture changes, test configuration, build scripts, manifests, workflow edits and coverage floors as changes to the verification contract. Supply a before-and-after failure demonstration and obtain independent review of the submitted commit. Never delete an inventory entry to make a failure disappear.
+Put frontend regression cases in `frontend/tests/` with a `.test` or `.spec` filename and a supported JavaScript or TypeScript extension. The Bun runner and the evidence check share this discovery rule. Put native assertions in test modules compiled by the desktop library or helper binary under `frontend/src-tauri/src/` or `llama-helper/src/`. A fixture, an unrelated test directory or a standalone Cargo integration test outside these targets cannot satisfy the automated requirement on its own. If a different runner is necessary, add it and its failure controls to CI and obtain independent review. The reviewer must still confirm that the new case ran and would fail on the defective implementation.
+
+Treat test renames, expected-value edits, fixture changes, inserted early returns, test configuration, vendored source, build scripts, manifests, lockfiles, workflow edits and coverage floors as changes to the verification contract. Supply a before-and-after failure demonstration and obtain independent review of the submitted commit. Never delete an inventory entry to make a failure disappear.
 
 ### Required real-model checks
 

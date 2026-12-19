@@ -7,6 +7,8 @@ import re
 import subprocess
 import tempfile
 
+from integrity import FRONTEND_SUITE
+
 FLOORS = {
     "src/lib/template-preference.ts": 90,
     "src/lib/summary-webhook.ts": 90,
@@ -50,7 +52,7 @@ def read_cases(output, required):
 def run():
     inventory = json.loads(Path(__file__).with_name("expected-tests.json").read_text())["bun"]
     tests = sorted(p for p in Path("frontend/tests").rglob("*") if p.is_file()
-                   and re.search(r"\.(test|spec)\.[cm]?[jt]sx?$", p.name))
+                   and FRONTEND_SUITE.fullmatch(p.as_posix()))
     if Path("frontend/tests/lib/onboarding-summary-model.test.mjs") not in tests:
         raise ValueError("Missing standalone onboarding checks")
     missing = set(inventory) - {p.relative_to("frontend").as_posix() for p in tests}
