@@ -51,8 +51,10 @@ a2e3e5808d64553f37a951ec8145422e189008117319325914e94265a682da82  control.f32
 HASH
 )
 export MEET_HOTWORD_TEST_DIR="$test_dir"
-cargo test --locked -p meetily --lib --features vocabulary-model-tests audio::hotwords:: -- --nocapture --test-threads=1 2>&1 | tee "$test_dir/report"
-grep -Eq 'test result: ok\. (1[4-9]|[2-9][0-9]|[1-9][0-9]{2,}) passed; 0 failed; 0 ignored;' "$test_dir/report"
+cargo test --locked -p meetily --lib --features vocabulary-model-tests -- --nocapture --test-threads=1 audio::hotwords:: parakeet_engine::model::inference_tests:: 2>&1 | tee "$test_dir/report"
+grep -Eq 'test result: ok\. (1[7-9]|[2-9][0-9]|[1-9][0-9]{2,}) passed; 0 failed; 0 ignored;' "$test_dir/report"
 grep -Fq '::local_decoders_accept_vocabulary_changes_and_return_to_the_original_result ...' "$test_dir/report"
 grep -Fq '::multilingual_catalog_model_preserves_names_context_and_clearing ...' "$test_dir/report"
 grep -Fq '::full_window_without_a_name_retries_with_original_parameters ...' "$test_dir/report"
+grep -Fq '::second_alignment_requires_the_same_target_and_preserves_decoder_timing ...' "$test_dir/report"
+grep -Fq '::name_retries_stop_on_changed_context_or_exhausted_bound_and_propagate_errors ...' "$test_dir/report"

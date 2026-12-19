@@ -507,29 +507,9 @@ impl ParakeetModel {
         let Some((_, phrases)) = &vocabulary else {
             return Ok(first);
         };
-        // A TDT encoder step spans 80 ms. A short name can straddle a
-        // subsampling boundary. Try one quarter-step phase offset only on
-        // short near misses. Never synthesize text, increase logit caps or
-        // override blanks. Require the decoder to confirm the entire result.
-        const RATE: usize = 16_000;
-        const OFFSET: usize = (RATE as f32 * WINDOW_SIZE) as usize * SUBSAMPLING_FACTOR / 4;
-        if samples.len() <= RATE * 30 {
-            if let Some(expected) = retry_target(&first.text, phrases) {
-                let mut shifted = vec![0.; OFFSET];
-                shifted.extend_from_slice(&samples);
-                let mut second = self.decode_samples(&shifted, bias)?;
-                #[cfg(all(test, feature = "vocabulary-model-tests"))]
-                eprintln!("Synthetic retry: {:?} -> {:?}", first.text, second.text);
-                if second.text == expected {
-                    for time in &mut second.timestamps {
-                        *time = (*time - OFFSET as f32 / RATE as f32)
-                            .clamp(0., samples.len() as f32 / RATE as f32);
-                    }
-                    return Ok(second);
-                }
-            }
-        }
-        Ok(first)
+        retry_verified_name(&samples, first, phrases, |shifted| {
+            self.decode_samples(shifted, bias)
+        })
     }
 
     fn decode_samples(
@@ -562,6 +542,48 @@ impl ParakeetModel {
     }
 }
 
+/// Shift a short, unambiguous near miss by a quarter of an 80 ms encoder
+/// step. A second alignment is only justified if the first retry independently
+/// suggests the same complete sentence. Never manufacture output tokens.
+fn retry_verified_name(
+    samples: &[f32],
+    first: TimestampedResult,
+    phrases: &[String],
+    mut decode: impl FnMut(&[f32]) -> Result<TimestampedResult, ParakeetError>,
+) -> Result<TimestampedResult, ParakeetError> {
+    const RATE: usize = 16_000;
+    const QUARTER: usize = (RATE as f32 * WINDOW_SIZE) as usize * SUBSAMPLING_FACTOR / 4;
+    if samples.len() > RATE * 30 {
+        return Ok(first);
+    }
+    let Some(expected) = retry_target(&first.text, phrases) else {
+        return Ok(first);
+    };
+    let mut shifted = Vec::with_capacity(samples.len() + 2 * QUARTER);
+    for offset in [QUARTER, 2 * QUARTER] {
+        shifted.clear();
+        shifted.resize(offset, 0.);
+        shifted.extend_from_slice(samples);
+        let mut result = decode(&shifted)?;
+        #[cfg(all(test, feature = "vocabulary-model-tests"))]
+        eprintln!(
+            "Synthetic retry at {offset} samples: {:?} -> {:?}",
+            first.text, result.text
+        );
+        if result.text == expected {
+            for time in &mut result.timestamps {
+                *time = (*time - offset as f32 / RATE as f32)
+                    .clamp(0., samples.len() as f32 / RATE as f32);
+            }
+            return Ok(result);
+        }
+        if offset == QUARTER && retry_target(&result.text, phrases).as_ref() != Some(&expected) {
+            break;
+        }
+    }
+    Ok(first)
+}
+
 fn checked_frames(count: i64, available: usize) -> Result<usize, ParakeetError> {
     usize::try_from(count)
         .ok()
@@ -583,6 +605,88 @@ fn validate_logits(logits: &[f32], vocab_size: usize) -> Result<(), ParakeetErro
 #[cfg(test)]
 mod inference_tests {
     use super::*;
+
+    fn transcript(text: &str) -> TimestampedResult {
+        TimestampedResult {
+            text: text.into(),
+            timestamps: vec![0., 0.12, 1.02],
+            tokens: vec!["start".into(), "name".into(), "end".into()],
+        }
+    }
+
+    #[test]
+    fn second_alignment_requires_the_same_target_and_preserves_decoder_timing() {
+        let phrases = ["Luma Zentro".to_string()];
+        let audio = vec![0.25; 16_000];
+        let mut offsets = Vec::new();
+        let result = retry_verified_name(
+            &audio,
+            transcript("We use Luma and Troy in the office."),
+            &phrases,
+            |shifted| {
+                let offset = shifted.len() - audio.len();
+                offsets.push(offset);
+                assert!(shifted[..offset].iter().all(|&v| v == 0.));
+                assert_eq!(&shifted[offset..], audio.as_slice());
+                let mut found = transcript(if offset == 320 {
+                    "We use Luma Ventro in the office."
+                } else {
+                    "We use Luma Zentro in the office."
+                });
+                found.tokens[1] = format!("decoded at {offset}");
+                Ok(found)
+            },
+        )
+        .unwrap();
+        assert_eq!(offsets, [320, 640]);
+        assert_eq!(result.text, "We use Luma Zentro in the office.");
+        assert_eq!(result.tokens[1], "decoded at 640");
+        assert_eq!(result.timestamps[0], 0.);
+        assert!((result.timestamps[1] - 0.08).abs() < 0.0001);
+        assert!((result.timestamps[2] - 0.98).abs() < 0.0001);
+    }
+
+    #[test]
+    fn name_retries_stop_on_changed_context_or_exhausted_bound_and_propagate_errors() {
+        let phrases = ["Cedar Westfield".to_string()];
+        let first = transcript("With Cedar Westfiel today");
+        for (retry, count) in [
+            ("With Cedar Westfield tomorrow", 1),
+            ("With Cedar Westfiel tomorrow", 1),
+            ("With Cedar Westfild today", 2),
+        ] {
+            let mut calls = 0;
+            let result = retry_verified_name(&[0.2; 1200], first.clone(), &phrases, |_| {
+                calls += 1;
+                Ok(transcript(retry))
+            })
+            .unwrap();
+            assert_eq!(calls, count);
+            assert_eq!(result.text, first.text);
+            assert_eq!(result.timestamps, first.timestamps);
+        }
+        let mut calls = 0;
+        let confirmed = retry_verified_name(&[0.2; 1200], first.clone(), &phrases, |_| {
+            calls += 1;
+            Ok(transcript("With Cedar Westfield today"))
+        })
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(confirmed.text, "With Cedar Westfield today");
+        assert_eq!(confirmed.timestamps[2], 1200. / 16_000.);
+        let long = retry_verified_name(&vec![0.1; 480_001], first.clone(), &phrases, |_| {
+            panic!("unexpected retry on long audio")
+        })
+        .unwrap();
+        assert_eq!(long.text, first.text);
+        let failure = retry_verified_name(&[0.2; 1200], first, &phrases, |_| {
+            Err(ParakeetError::InvalidInference("retry"))
+        });
+        assert!(matches!(
+            failure,
+            Err(ParakeetError::InvalidInference("retry"))
+        ));
+    }
 
     #[test]
     fn rejects_impossible_lengths_and_nonfinite_decoder_outputs_before_argmax() {
