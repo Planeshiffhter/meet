@@ -184,7 +184,9 @@ impl TurnDetector {
             ..VadConfig::default()
         };
         Ok(Self {
-            silero: VadSession::new(config)?,
+            // Silero runs before every Smart Turn evaluation. Avoid spinning
+            // a second worker pool on short 30 ms audio frames.
+            silero: VadSession::new_single_threaded(config)?,
             smart_turn: Some(smart_turn),
             pending_score: None,
             next_prepare_frame: 0,
@@ -442,6 +444,54 @@ mod tests {
         assert_eq!(boundary.start_ms, 150);
         assert_eq!(boundary.decision_ms - boundary.speech_end_ms, 750);
         assert!((0..30).all(|_| policy.advance(0.01) == FrameAction::Wait));
+    }
+
+    #[cfg(feature = "smart-turn-model-tests")]
+    #[test]
+    fn single_worker_preserves_silero_decisions_across_speech_and_silence() {
+        crate::ensure_onnx_runtime_available().unwrap();
+        let folder = std::path::PathBuf::from(std::env::var_os("MEET_TURN_TEST_DIR").unwrap());
+        let config = VadConfig {
+            sample_rate: SAMPLE_RATE,
+            ..VadConfig::default()
+        };
+        let score = |vad: &mut VadSession, frame: &[f32]| {
+            let output = vad.forward(frame.to_vec()).unwrap();
+            let (_, values) = output.try_extract_tensor::<f32>().unwrap();
+            values[0]
+        };
+        for fixture in ["finished.f32", "unfinished.f32"] {
+            let audio = std::fs::read(folder.join(fixture)).unwrap();
+            let mut pcm: Vec<_> = audio
+                .chunks_exact(4)
+                .map(|v| f32::from_le_bytes(v.try_into().unwrap()))
+                .collect();
+            pcm.resize(pcm.len() + SAMPLE_RATE, 0.0);
+            let mut standard = VadSession::new(config).unwrap();
+            let mut serial = VadSession::new_single_threaded(config).unwrap();
+            let mut speech = 0;
+            let mut quiet = 0;
+            for frame in pcm.chunks_exact(FRAME_SAMPLES) {
+                let expected = score(&mut standard, frame);
+                let actual = score(&mut serial, frame);
+                assert!(
+                    (actual - expected).abs() < 1e-4,
+                    "{fixture}: {actual} vs {expected}"
+                );
+                for threshold in [0.35, 0.50] {
+                    assert_eq!(actual >= threshold, expected >= threshold);
+                }
+                if actual >= 0.50 {
+                    speech += 1;
+                } else if actual < 0.35 {
+                    quiet += 1;
+                }
+            }
+            assert!(
+                speech >= 4 && quiet >= 2,
+                "missing speech or pause in {fixture}"
+            );
+        }
     }
 
     #[cfg(feature = "smart-turn-model-tests")]

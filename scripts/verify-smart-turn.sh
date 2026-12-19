@@ -24,8 +24,9 @@ CHECKSUMS
 )
 export MEET_TURN_TEST_DIR="$test_dir"
 cargo test --locked -p meetily --lib --features smart-turn-model-tests audio::turn_detection:: -- --nocapture --test-threads=1 2>&1 | tee "$test_dir/tests.log"
-grep -Eq 'test result: ok\. (9|[1-9][0-9]+) passed; 0 failed; 0 ignored;' "$test_dir/tests.log"
+grep -Eq 'test result: ok\. [1-9][0-9]+ passed; 0 failed; 0 ignored;' "$test_dir/tests.log"
 required_cases=(
+  single_worker_preserves_silero_decisions_across_speech_and_silence
   pinned_model_identifies_completed_and_unfinished_synthetic_speech
   silero_and_smart_turn_distinguish_a_completed_turn_from_a_hesitation
   a_scored_voice_tail_still_requires_two_quiet_frames_and_no_veto
@@ -33,3 +34,5 @@ required_cases=(
 for test_name in "${required_cases[@]}"; do
   grep -Fq "::$test_name ..." "$test_dir/tests.log"
 done
+
+bash scripts/verify-silero.sh

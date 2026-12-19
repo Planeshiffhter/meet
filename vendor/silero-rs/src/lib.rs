@@ -136,12 +136,20 @@ impl VadSession {
 
     /// Create a new VAD session loading an onnx file from memory and using the provided config.
     pub fn new_from_bytes(model_bytes: &[u8], config: VadConfig) -> Result<Self> {
+        Self::from_bytes_with_threads(model_bytes, config, 4)
+    }
+
+    fn from_bytes_with_threads(
+        model_bytes: &[u8],
+        config: VadConfig,
+        intra_threads: usize,
+    ) -> Result<Self> {
         if ![8000_usize, 16000].contains(&config.sample_rate) {
             bail!("Unsupported sample rate, use 8000 or 16000!");
         }
         let model = Session::builder()?
             .with_optimization_level(GraphOptimizationLevel::Level3)?
-            .with_intra_threads(4)?
+            .with_intra_threads(intra_threads)?
             .commit_from_memory(model_bytes)?;
         let h_tensor = Array3::<f32>::zeros((2, 1, 64));
         let c_tensor = Array3::<f32>::zeros((2, 1, 64));
@@ -172,6 +180,14 @@ impl VadSession {
             "/models/silero_vad.onnx"
         ));
         Self::new_from_bytes(model_bytes, config)
+    }
+
+    /// Run the embedded model on the caller's thread without an intra-op
+    /// worker pool. This is useful when another model shares a small CPU budget.
+    #[cfg(feature = "static-model")]
+    pub fn new_single_threaded(config: VadConfig) -> Result<Self> {
+        let model = include_bytes!("../models/silero_vad.onnx");
+        Self::from_bytes_with_threads(model, config, 1)
     }
 
     pub fn validate_input(&self, audio_frame: &[f32]) -> Result<()> {
