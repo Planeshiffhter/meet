@@ -1,0 +1,4 @@
+DTLN-aec by Nils L. Westhausen. Original repository licensed MIT; see LICENSE-DTLN-aec.
+Upstream: https://github.com/breizhn/DTLN-aec at 9d24e128b4f409db18227b8babb343016625921f
+These ONNX files are VoiceInsight-maintained conversions, NOT official author-published ONNX.
+No new training, no claimed cure for acoustic quality failures. See validation-summary.json.

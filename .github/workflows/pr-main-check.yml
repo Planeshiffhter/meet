@@ -161,6 +161,16 @@ jobs:
           cp target/debug/llama-helper frontend/src-tauri/binaries/llama-helper-x86_64-unknown-linux-gnu
       - name: Check native application
         run: cargo check --locked -p meetily --lib
+      - name: Run recording echo cancellation tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/echo-tests.log"
+          cargo test --locked -p meetily --lib -- audio::echo_ audio::pipeline::echo_pipeline_ --test-threads=1 | tee "$report"
+          grep -Eq 'test result: ok\. ([7-9]|[1-9][0-9]+) passed; 0 failed; 0 ignored;' "$report"
+          for case in follows_independent_render_clock preserves_missing_channels_and_partial_tail reduces_delayed_playback_and_retains_independent_near_end pinned_stages_track_reference_energy_and_release_on_double_talk echo_pipeline_flushes_both_outputs_in_order_without_padding_the_recording echo_pipeline_emits_a_pair_before_the_next_frame_and_drains_the_exact_tail echo_pipeline_fifo_waits_for_a_late_partner_and_flushes_only_real_time; do
+            grep -Fq "::$case ... ok" "$report"
+          done
       - name: Run deterministic audio decoder unit tests
         run: cargo test --locked -p meetily --lib audio::decoder::tests -- --test-threads=1
       - name: Run meeting export validation tests

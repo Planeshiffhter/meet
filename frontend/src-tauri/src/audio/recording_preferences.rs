@@ -16,6 +16,8 @@ pub struct RecordingPreferences {
     pub save_folder: PathBuf,
     pub auto_save: bool,
     pub file_format: String,
+    #[serde(default)]
+    pub echo_cancellation: bool,
     /// Microphone, then system audio: 0 is legacy, 1 is an exact ID.
     #[serde(default)]
     pub device_selection_version: [u8; 2],
@@ -38,6 +40,7 @@ impl Default for RecordingPreferences {
             save_folder: get_default_recordings_folder(),
             auto_save: true,
             file_format: "mp4".to_string(),
+            echo_cancellation: false,
             device_selection_version: [1; 2],
             unresolved_devices: [false; 2],
             migrated_from: [None, None],

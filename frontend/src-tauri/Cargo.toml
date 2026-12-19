@@ -6,7 +6,7 @@ authors = ["Sujith S"]
 license = "MIT"
 repository = "https://github.com/Planeshiffhter/meet"
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.91"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -130,6 +130,7 @@ sysinfo = "0.32"
 
 lazy_static = { version = "1.4.0" }
 realfft = "3.4.0"
+sha2 = "0.10"
 regex = "1.11.0"
 ndarray = "0.16"
 bytes = { version = "1.9.0", features = ["serde"] }
@@ -139,6 +140,7 @@ symphonia = { version = "0.5.4", features = ["aac", "isomp4", "mp3", "flac", "og
 rand = "0.8.5"
 rayon = "1.10"
 rubato = "0.15.0"
+sonora = "=0.3.0"
 ringbuf = "0.4.8"
 tempfile = "3.3.0"
 whatlang = "0.16.4"
