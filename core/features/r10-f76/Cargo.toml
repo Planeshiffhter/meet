@@ -1,0 +1,24 @@
+[workspace]
+
+[package]
+name = "meet-r10-f76"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77"
+description = "Isolated production crate for R10-F76 (/api/v2/meet/interruption-pace-filler-cadence-telemetry)"
+
+[dependencies]
+bytes = "1.11.1"
+chrono = { version = "0.4.44", features = ["serde"] }
+hex = "0.4.3"
+hmac = "0.12.1"
+http = "1.4.0"
+meet-auth-guard = { path = "../../meet-auth-guard" }
+meet-feature-common = { path = "../../meet-feature-common" }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.149" }
+sha2 = "0.10.9"
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "sqlite", "chrono"] }
+thiserror = "2.0.18"
+tokio = { version = "1.52.3", features = ["full"] }
+uuid = { version = "1.23.1", features = ["v4", "serde"] }
