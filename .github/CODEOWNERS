@@ -1,0 +1,6 @@
+# Default code owners for Planeshiffhter/meet
+* @Planeshiffhter
+/.github/ @Planeshiffhter
+/scripts/ci/ @Planeshiffhter
+/core/meet-auth-guard/ @Planeshiffhter
+/ci/ @Planeshiffhter
