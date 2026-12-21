@@ -1,0 +1,126 @@
+name: "Meet Verification Gate"
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_BUILD_JOBS: "2"
+  NEXT_TELEMETRY_DISABLED: "1"
+
+jobs:
+  policy:
+    name: Meet Policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@f4a75cfd619ee5ce8d5b864b0d183aff3c69b55a # v2.13.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+
+      - name: Run PR Evidence Validator Unit Tests
+        run: node --test scripts/ci/verify-pr-evidence.test.mjs
+
+  verification-gate:
+    name: Meet Verification Gate
+    needs: [policy]
+    if: always() && needs.policy.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@f4a75cfd619ee5ce8d5b864b0d183aff3c69b55a # v2.13.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+
+      - name: Format Check (Core Production Crates)
+        run: |
+          for crate_dir in core/*; do
+            if [ -f "$crate_dir/Cargo.toml" ]; then
+              pkg=$(grep -m1 '^name = ' "$crate_dir/Cargo.toml" | cut -d'"' -f2)
+              cargo fmt -p "$pkg" -- --check
+            fi
+          done
+
+      - name: Clippy & Tests (Core Production Crates)
+        run: |
+          mkdir -p /tmp/meet-ci
+          python3 - << 'PYEOF'
+          import glob, json, os, re, subprocess
+          suites = []
+          total_passed = 0
+          total_failed = 0
+          total_skipped = 0
+          for toml in sorted(glob.glob("core/*/Cargo.toml")):
+              text = open(toml).read()
+              m = re.search(r'^name\s*=\s*"([^"]+)"', text, re.M)
+              if not m:
+                  continue
+              pkg = m.group(1)
+              subprocess.run(["cargo", "clippy", "--locked", "-p", pkg, "--all-targets", "--", "-D", "warnings"], check=True)
+              proc = subprocess.run(["cargo", "test", "--locked", "-p", pkg, "--all-targets"], capture_output=True, text=True, check=True)
+              p_cnt = sum(int(x) for x in re.findall(r"(\d+) passed", proc.stdout))
+              f_cnt = sum(int(x) for x in re.findall(r"(\d+) failed", proc.stdout))
+              s_cnt = sum(int(x) for x in re.findall(r"(\d+) ignored", proc.stdout))
+              suites.append({"name": pkg, "passed": p_cnt, "failed": f_cnt, "skipped": s_cnt})
+              total_passed += p_cnt
+              total_failed += f_cnt
+              total_skipped += s_cnt
+          report = {"passed": total_passed, "failed": total_failed, "skipped": total_skipped, "suites": suites}
+          with open("/tmp/meet-ci/test-report.json", "w") as f:
+              json.dump(report, f, indent=2)
+          PYEOF
+
+      - name: Verify PR Evidence & Security Diff Gate
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            printf '%s\n' "$PR_BODY" > /tmp/meet-ci/pr-body.md
+            git diff origin/main...HEAD > /tmp/meet-ci/pr.diff
+            node scripts/ci/verify-pr-evidence.mjs \
+              --pr-body /tmp/meet-ci/pr-body.md \
+              --diff /tmp/meet-ci/pr.diff \
+              --test-report /tmp/meet-ci/test-report.json
+          else
+            node --test scripts/ci/verify-pr-evidence.test.mjs
+          fi
