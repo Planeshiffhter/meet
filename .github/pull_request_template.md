@@ -1,34 +1,18 @@
-> Use synthetic or redacted examples in screenshots, recordings, transcripts, and logs. Do not include private meeting content or credentials.
+## Summary
+Part of #6
 
-## What and why
-
-<!-- Describe the problem and the focused change.
-Call out breaking changes, stored-data migrations, or privacy/permission changes when applicable. -->
-
-## Related work
-
-<!-- Link existing issues/discussions and any overlapping PRs. If none apply, say so.
-Explain what differs if a related PR exists. Do not create an issue just to fill this section. -->
-
-- [ ] I searched open and closed issues and PRs for the same problem or change.
+- Describe the exact features implemented and files touched.
 
 ## Verification
+- [ ] `cargo fmt -p <crate> -- --check`
+- [ ] `cargo clippy --locked -p <crate> --all-targets -- -D warnings`
+- [ ] `cargo test --locked -p <crate> --all-targets`
+- [ ] `node scripts/ci/verify-pr-evidence.mjs` (`PASSED`)
 
-<!-- Report only checks you actually ran. Provide evidence relevant to the change:
-- UI: screenshots or a short demonstration.
-- Bug fix: reproduction and fixed behavior, with regression coverage where practical.
-- Audio/transcription: relevant device, model, and platform details plus observed output.
-- Performance: reproducible before/after measurements.
-- Docs/configuration: relevant link, instruction, or configuration checks; no app recording required.
--->
+## Negative Cases
+- Unauthenticated or spoofed-header requests return `401 Unauthorized` with `Cache-Control: no-store`.
+- Cross-tenant or insufficient-role requests return `403 Forbidden`.
+- Version mismatch returns `409 Conflict`; rate-limit exceeded returns `429 Too Many Requests`.
 
-- Environment/platform:
-- Commands or manual steps:
-- Observed results:
-- Not tested and why:
-
-## Before review
-
-- [ ] I reviewed and understand the submitted changes.
-- [ ] This PR follows the [contribution guide](https://github.com/Planeshiffhter/meet/blob/main/CONTRIBUTING.md) and targets `main`.
-- [ ] Related documentation is updated, or I explained why none is needed.
+## Rollback Plan
+- Revert this PR commit; SQLite migrations are strictly additive (`IF NOT EXISTS`).
