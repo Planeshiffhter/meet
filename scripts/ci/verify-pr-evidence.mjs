@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const MASTER_TRACKERS = ['3', '6', '7', '12', '18'];
+const MASTER_TRACKERS = ['3', '6', '7', '12', '18', '92'];
 
 const FORBIDDEN_DIFF_PATTERNS = [
   { name: 'skipped_test', regex: /\b(?:it|test|describe)\.(?:skip|only)\s*\(|#\[ignore\]/ },

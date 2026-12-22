@@ -1033,6 +1033,12 @@ impl SingleFeatureApp {
                     json!({ "error": "stream_requires_get" }),
                 );
             }
+            if headers.get_all("last-event-id").iter().count() > 1 {
+                return ApiResponse::json(
+                    StatusCode::BAD_REQUEST,
+                    json!({"error":"ambiguous_cursor"}),
+                );
+            }
             let cursor = match headers.get("last-event-id").map(|v| v.to_str()).transpose() {
                 Ok(v) => v,
                 Err(_) => {

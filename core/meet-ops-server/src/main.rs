@@ -37,7 +37,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let key = load_key("MEET_SIGNING_SECRET")?.ok_or("signing key required")?;
     let previous = load_key("MEET_PREVIOUS_SIGNING_SECRET")?;
     let db = env::var("MEET_OPS_DB")?;
-    if db.trim().is_empty() {
+    if db.trim().is_empty() || db == ":memory:" || db.starts_with("file:") {
         return Err("MEET_OPS_DB must be a persistent file".into());
     }
     let app = pipelines(database(Path::new(&db)).await?, key, previous).await?;

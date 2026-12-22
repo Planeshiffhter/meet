@@ -20,7 +20,7 @@ target/release/meet-ops-server issue team-a operator editor
 target/release/meet-ops-server
 ```
 
-Provision a random key of at least 32 bytes before running the service. On Linux store a Secret Service entry with attributes `application=meet-ops` and `key=meet-operations-active`. On macOS use a generic password whose service is that label. The service reads the value through secret-tool or security. For a supervised environment inject `MEET_SIGNING_SECRET` from the secret manager instead of setting the keychain selector. Conflicting sources and missing credentials fail startup. Never commit values or pass them as process arguments.
+Use a filesystem path for `MEET_OPS_DB`. In-memory databases and SQLite URI options are rejected. Provision a random key of at least 32 bytes before running the service. On Linux store a Secret Service entry with attributes `application=meet-ops` and `key=meet-operations-active`. On macOS use a generic password whose service is that label. The service reads the value through secret-tool or security. For a supervised environment inject `MEET_SIGNING_SECRET` from the secret manager instead of setting the keychain selector. Conflicting sources and missing credentials fail startup. Never commit values or pass them as process arguments.
 
 The issue subcommand prints the raw API key once to standard output and its revocation ID to standard error. Transfer the key through a private channel. Choose reader for read-only access. The editor role can also write. Revoke using the same binary with the revoke subcommand and the issued ID. Operators with file access can issue keys without using the API. Keep the host and database isolated. The server does not provide an unauthenticated bootstrap endpoint.
 

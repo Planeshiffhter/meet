@@ -335,11 +335,16 @@ impl MeetAuthGuard {
 
     pub async fn revoke_api_key(&self, key_id: &str) -> Result<(), AuthError> {
         let now = Utc::now().to_rfc3339();
-        sqlx::query("UPDATE meet_auth_api_keys SET revoked_at = ?1 WHERE id = ?2")
-            .bind(&now)
-            .bind(key_id)
-            .execute(&self.pool)
-            .await?;
+        let updated = sqlx::query(
+            "UPDATE meet_auth_api_keys SET revoked_at = COALESCE(revoked_at, ?1) WHERE id = ?2",
+        )
+        .bind(&now)
+        .bind(key_id)
+        .execute(&self.pool)
+        .await?;
+        if updated.rows_affected() == 0 {
+            return Err(AuthError::Database(sqlx::Error::RowNotFound));
+        }
         Ok(())
     }
 

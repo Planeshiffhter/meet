@@ -296,3 +296,144 @@ async fn live_http_stream_delivers_after_connect_and_denies_unauthorized_writes(
     assert!(!event.contains("Notes"));
     server.abort();
 }
+
+#[tokio::test]
+async fn exhausted_budget_denies_the_write_and_refills_without_affecting_other_tenants() {
+    let (_file, pool, app) = open().await;
+    let app = app.with_resilience(std::sync::Arc::new(SqliteResilience::new(
+        pool.clone(),
+        PIPELINES.code,
+        1.,
+        0.001,
+    )));
+    let a = headers(&app, "a", "editor", true).await;
+    let b = headers(&app, "b", "editor", true).await;
+    assert_eq!(
+        app.handle_request(Method::GET, ROUTE, &a, b"").await.status,
+        200
+    );
+    let denied = app
+        .handle_request(Method::POST, PIPELINES.alias_route, &a, CREATE)
+        .await;
+    assert_eq!(denied.status, 429);
+    assert_eq!(app.repo.count_ledger_entries("a").await.unwrap(), 0);
+    assert_eq!(
+        app.handle_request(Method::POST, ROUTE, &b, CREATE)
+            .await
+            .status,
+        201
+    );
+    // Advance elapsed time in the persistent store without depending on the test runner clock.
+    let updated =
+        sqlx::query("UPDATE meet_resilience SET updated=updated-1000001 WHERE tenant='a'")
+            .execute(&pool)
+            .await
+            .unwrap();
+    assert_eq!(updated.rows_affected(), 1);
+    assert_eq!(
+        app.handle_request(Method::POST, ROUTE, &a, CREATE)
+            .await
+            .status,
+        201
+    );
+    assert_eq!(app.repo.count_ledger_entries("a").await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn stream_rejects_ambiguous_cursors_and_resumes_after_exactly_the_requested_event() {
+    let (_file, _pool, app) = open().await;
+    let mut h = headers(&app, "a", "one", true).await;
+    for id in ["first", "second"] {
+        h.insert("idempotency-key", HeaderValue::from_static(id));
+        assert_eq!(
+            app.handle_request(Method::POST, ROUTE, &h, CREATE)
+                .await
+                .status,
+            201
+        );
+    }
+    let events = app.repo.recent_events("a").await.unwrap();
+    assert_eq!(events.len(), 2);
+    let route = format!("{ROUTE}/stream");
+    h.insert(
+        "last-event-id",
+        HeaderValue::from_str(&events[0].id).unwrap(),
+    );
+    let data = app.handle_request(Method::GET, &route, &h, b"").await;
+    assert_eq!(data.status, 200);
+    assert_eq!(data.body, events[1].to_sse_frame());
+    h.append(
+        "last-event-id",
+        HeaderValue::from_str(&events[1].id).unwrap(),
+    );
+    assert_eq!(
+        app.handle_request(Method::GET, &route, &h, b"")
+            .await
+            .status,
+        400
+    );
+    h.insert("last-event-id", HeaderValue::from_static("missing"));
+    assert_eq!(
+        app.handle_request(Method::GET, &route, &h, b"")
+            .await
+            .status,
+        409
+    );
+}
+
+#[tokio::test]
+async fn revocation_stops_an_existing_stream_and_rejects_unknown_key_ids() {
+    let (_file, _pool, app) = open().await;
+    let auth = app.auth.clone();
+    let key = auth
+        .issue_api_key("a", "operator", &["reader"], &["meet:read"], None)
+        .await
+        .unwrap();
+    assert!(auth
+        .revoke_api_key(&Uuid::new_v4().to_string())
+        .await
+        .is_err());
+    let addr = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local = addr.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(addr, router(app)).await.unwrap() });
+    let mut stream = TcpStream::connect(local).await.unwrap();
+    stream.write_all(format!("GET {ROUTE}/stream HTTP/1.1\r\nHost: {local}\r\nConnection: close\r\nX-API-Key: {}\r\n\r\n",key.raw_key).as_bytes()).await.unwrap();
+    let first = read_until(&mut stream, ": connected").await;
+    assert!(first.starts_with("HTTP/1.1 200"));
+    auth.revoke_api_key(&key.id).await.unwrap();
+    auth.revoke_api_key(&key.id).await.unwrap();
+    let mut end = String::new();
+    timeout(Duration::from_secs(10), stream.read_to_string(&mut end))
+        .await
+        .expect("revocation must close an idle stream")
+        .unwrap();
+    assert!(!end.contains("data: "));
+    assert!(end.ends_with("0\r\n\r\n"));
+    server.abort();
+}
+
+#[test]
+fn service_rejects_nonpersistent_databases_and_conflicting_key_sources() {
+    for path in ["", ":memory:", "file:temp?mode=memory"] {
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_meet-ops-server"))
+            .env_clear()
+            .env("MEET_OPS_DB", path)
+            .env("MEET_SIGNING_SECRET", Uuid::new_v4().to_string())
+            .args(["issue", "tenant", "actor", "reader"])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("persistent file"));
+    }
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_meet-ops-server"))
+        .env_clear()
+        .env("MEET_SIGNING_SECRET", Uuid::new_v4().to_string())
+        .env("MEET_SIGNING_SECRET_KEYCHAIN", "duplicate")
+        .args(["issue", "tenant", "actor", "reader"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("exactly one"));
+}

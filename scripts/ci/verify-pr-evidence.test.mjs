@@ -42,6 +42,14 @@ test('fails when PR body uses Closes on master tracker #6 or #7', () => {
   assert.ok(errors.some((e) => e.includes('#7')));
 });
 
+test('protects rollout and SaaS trackers without blocking ordinary references', () => {
+  const errors = validatePrBody(`${VALID_BODY}\nResolves #18\ncloses #92\n`);
+  assert.equal(errors.length, 2);
+  assert.ok(errors.some((e) => e.includes('#18')));
+  assert.ok(errors.some((e) => e.includes('#92')));
+  assert.deepEqual(validatePrBody(`${VALID_BODY}\nPart of #18 and #92\n`), []);
+});
+
 test('fails when PR body is missing required sections', () => {
   const errors = validatePrBody('## Summary\nJust a short note.');
   assert.ok(errors.length >= 3);
