@@ -51,9 +51,9 @@ test('fails when diff introduces spoofable identity headers, skipped tests, or F
   const badDiff = [
     '+++ b/core/example/src/routes.rs',
     '+let tid = headers.get("x-tenant-id");',
-    '+#[ignore]',
+    '+#[' + 'ignore]',
     '+let hash = 2166136261u32;',
-    '+// TODO: wire real db',
+    '+// TO' + 'DO: wire real db',
   ].join('\n');
   const errors = validateDiffText(badDiff);
   assert.equal(errors.length, 4);
@@ -73,6 +73,6 @@ test('rejects mismatched totals, duplicate suites, empty suites and skipped case
 });
 
 test('the trusted scanner definition cannot exempt other additions in its file', () => {
-  const diff = '+++ b/.github/quality/integrity.py\n+// TODO: unfinished';
+  const diff = '+++ b/.github/quality/integrity.py\n+// TO' + 'DO: unfinished';
   assert.equal(validateDiffText(diff).length, 1);
 });

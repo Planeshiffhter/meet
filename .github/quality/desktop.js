@@ -56,6 +56,11 @@
     link.click();
     await until(() => document.body.innerText.includes('Matched transcript excerpt') &&
       document.body.innerText.includes('Launch red kite'), 'excerpt after first 120 segments');
+    const ops = await until(() => document.querySelector('a[href="/meet-ops"]'), 'operations link');
+    ops.click();
+    await until(() => location.pathname === '/meet-ops' && document.body.innerText.includes('Pipeline definitions') &&
+      document.querySelector('input[type="password"]'), 'operations console');
+    check(!button('Create record'), 'Unauthenticated editor was visible');
     await report('pass');
   } catch (error) {
     await report(String(error));

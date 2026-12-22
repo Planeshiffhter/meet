@@ -519,6 +519,11 @@
       "transcription model readiness > recognizes only active downloads",
       "transcription model readiness > uses Parakeet commands when Parakeet is the configured provider",
       "transcription model readiness > uses Whisper commands when Whisper is the configured provider"
+    ],
+    "tests/components/meet-ops.test.tsx": [
+      "operations accepts loopback or HTTPS and rejects unsafe credential destinations",
+      "operations assembles split UTF-8 events and retains the reconnect cursor",
+      "operations removes the active editor and tenant payload when clearing a session"
     ]
   },
   "portability": [

@@ -140,6 +140,11 @@ impl SigningSecret {
         out
     }
 
+    /// Public key identifier, never used as key material.
+    pub fn kid(&self) -> String {
+        sha256_hex(&self.bytes)[..24].to_owned()
+    }
+
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -231,9 +236,10 @@ pub fn decrypt_aes256_gcm(
 pub struct MeetAuthGuard {
     pool: SqlitePool,
     signing_secret: SigningSecret,
+    previous: Option<SigningSecret>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct IssuedApiKey {
     pub id: String,
     pub raw_key: String,
@@ -246,9 +252,21 @@ impl MeetAuthGuard {
         let guard = Self {
             pool,
             signing_secret,
+            previous: None,
         };
         guard.run_migrations().await?;
         Ok(guard)
+    }
+
+    /// Keep the previous verification key only during the operator-defined rollover window.
+    pub fn with_previous(mut self, key: SigningSecret) -> Result<Self, AuthError> {
+        if self.signing_secret.kid() == key.kid() {
+            return Err(AuthError::InvalidSecretConfig(
+                "rotation requires distinct keys".into(),
+            ));
+        }
+        self.previous = Some(key);
+        Ok(self)
     }
 
     pub async fn run_migrations(&self) -> Result<(), AuthError> {
@@ -347,7 +365,10 @@ impl MeetAuthGuard {
         let payload_json =
             serde_json::to_vec(&claims).map_err(|e| AuthError::Crypto(e.to_string()))?;
         let payload_b64 = URL_SAFE_NO_PAD.encode(&payload_json);
-        let signing_input = format!("{SESSION_PREFIX}.{payload_b64}");
+        let signing_input = format!(
+            "{SESSION_PREFIX}.{}.{payload_b64}",
+            self.signing_secret.kid()
+        );
 
         let mut mac = HmacSha256::new_from_slice(self.signing_secret.as_bytes())
             .map_err(|_| AuthError::Crypto("invalid HMAC key".into()))?;
@@ -364,6 +385,12 @@ impl MeetAuthGuard {
         &self,
         headers: &HeaderMap,
     ) -> Result<VerifiedPrincipal, AuthError> {
+        if headers.get_all(http::header::AUTHORIZATION).iter().count()
+            + headers.get_all("x-api-key").iter().count()
+            > 1
+        {
+            return Err(AuthError::Unauthorized("ambiguous credentials".into()));
+        }
         if let Some(auth_val) = headers.get(http::header::AUTHORIZATION) {
             let auth_str = auth_val
                 .to_str()
@@ -426,7 +453,7 @@ impl MeetAuthGuard {
             let exp_dt = DateTime::parse_from_rfc3339(&exp_str)
                 .map_err(|_| AuthError::Unauthorized("corrupted key expiration".into()))?
                 .with_timezone(&Utc);
-            if Utc::now() > exp_dt {
+            if Utc::now() >= exp_dt {
                 return Err(AuthError::Unauthorized("API key has expired".into()));
             }
         }
@@ -456,32 +483,43 @@ impl MeetAuthGuard {
     }
 
     fn verify_session_token(&self, token: &str) -> Result<VerifiedPrincipal, AuthError> {
-        let parts: Vec<&str> = token.split('.').collect();
-        if parts.len() != 3 || parts[0] != SESSION_PREFIX {
-            return Err(AuthError::Unauthorized(
-                "invalid session token structure".into(),
-            ));
+        if token.len() > 8192 {
+            return Err(AuthError::Unauthorized("oversize session".into()));
         }
-        let signing_input = format!("{}.{}", parts[0], parts[1]);
+        let parts: Vec<_> = token.split('.').collect();
+        let (payload, tag, secret) = match parts.as_slice() {
+            [SESSION_PREFIX, kid, payload, tag] => {
+                let secret = std::iter::once(&self.signing_secret)
+                    .chain(self.previous.iter())
+                    .find(|key| key.kid() == *kid)
+                    .ok_or_else(|| AuthError::Unauthorized("unknown signing key".into()))?;
+                (*payload, *tag, secret)
+            }
+            // Pre-rotation v1 tokens are accepted only against the current key.
+            [SESSION_PREFIX, payload, tag] => (*payload, *tag, &self.signing_secret),
+            _ => {
+                return Err(AuthError::Unauthorized(
+                    "invalid session token structure".into(),
+                ))
+            }
+        };
         let provided_tag = URL_SAFE_NO_PAD
-            .decode(parts[2])
+            .decode(tag)
             .map_err(|_| AuthError::Unauthorized("invalid session signature encoding".into()))?;
-
-        if !verify_hmac_sha256(
-            self.signing_secret.as_bytes(),
-            signing_input.as_bytes(),
-            &provided_tag,
-        ) {
+        let signing_input = &token[..token.len() - tag.len() - 1];
+        if !verify_hmac_sha256(secret.as_bytes(), signing_input.as_bytes(), &provided_tag) {
             return Err(AuthError::Unauthorized("session signature mismatch".into()));
         }
-
         let payload_bytes = URL_SAFE_NO_PAD
-            .decode(parts[1])
+            .decode(payload)
             .map_err(|_| AuthError::Unauthorized("invalid session payload encoding".into()))?;
         let claims: SessionClaims = serde_json::from_slice(&payload_bytes)
             .map_err(|_| AuthError::Unauthorized("invalid session claims JSON".into()))?;
 
-        if Utc::now().timestamp() > claims.exp {
+        if Utc::now().timestamp() >= claims.exp
+            || claims.iat > Utc::now().timestamp()
+            || claims.exp <= claims.iat
+        {
             return Err(AuthError::Unauthorized("session token has expired".into()));
         }
         if claims.tid.trim().is_empty() || claims.sub.trim().is_empty() {
@@ -712,5 +750,49 @@ mod tests {
 
         // Wrong AAD must fail authentication tag check
         assert!(decrypt_aes256_gcm(&secret, "meet.vault.v1", b"tenant-beta", &ct).is_err());
+    }
+
+    #[tokio::test]
+    async fn rollover_accepts_previous_until_retired_and_rejects_ambiguous_headers() {
+        let old = setup_guard().await;
+        let token = old
+            .issue_session_token(
+                "org",
+                "member",
+                &["viewer"],
+                &["meet:read"],
+                Duration::minutes(1),
+            )
+            .unwrap();
+        let key = SigningSecret::new(Uuid::new_v4().to_string()).unwrap();
+        let new = MeetAuthGuard::new(old.pool.clone(), key.clone())
+            .await
+            .unwrap();
+        let both = new
+            .clone()
+            .with_previous(old.signing_secret.clone())
+            .unwrap();
+        assert!(new.clone().with_previous(key.clone()).is_err());
+        assert!(new.verify_session_token(&token).is_err());
+        assert_eq!(
+            both.verify_session_token(&token).unwrap().actor_id,
+            "member"
+        );
+        assert!(both
+            .verify_session_token(&token.replace(&old.signing_secret.kid(), &key.kid()))
+            .is_err());
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+        );
+        headers.append("x-api-key", HeaderValue::from_static("second"));
+        assert_eq!(
+            both.authenticate_headers(&headers)
+                .await
+                .unwrap_err()
+                .status_code(),
+            StatusCode::UNAUTHORIZED
+        );
     }
 }

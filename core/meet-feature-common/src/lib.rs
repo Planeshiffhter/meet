@@ -4,7 +4,10 @@ use meet_auth_guard::{AuthError, MeetAuthGuard, SigningSecret};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, SqliteConnection, SqlitePool};
+use tokio::sync::broadcast;
+mod resilience;
+pub use resilience::{Permit, ResilienceStore, SqliteResilience, StoreResult};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
@@ -54,7 +57,7 @@ impl CloudEventEnvelope {
     }
 
     pub fn to_sse_frame(&self) -> String {
-        let payload = serde_json::to_string(self).unwrap_or_else(|_| "{}".to_string());
+        let payload = json!(self).to_string();
         format!(
             "id: {}\nevent: {}\ndata: {}\n\n",
             self.id, self.event_type, payload
@@ -254,6 +257,12 @@ pub enum RepoError {
     NotFound,
     #[error("optimistic lock version conflict: expected {expected}, actual {actual}")]
     VersionConflict { expected: i64, actual: i64 },
+    #[error("idempotency key does not match this request")]
+    KeyConflict,
+    #[error("event cursor not found")]
+    InvalidCursor,
+    #[error("invalid feature specification")]
+    InvalidSpec,
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
     #[error("serialization error: {0}")]
@@ -261,9 +270,20 @@ pub enum RepoError {
 }
 
 #[derive(Clone)]
+struct Write<'a> {
+    tenant_id: &'a str,
+    actor_id: &'a str,
+    payload: &'a Value,
+    computed: &'a Value,
+    state_checksum: &'a str,
+    degraded_mode: bool,
+}
+
+#[derive(Clone)]
 pub struct SingleFeatureRepository {
     pool: SqlitePool,
     spec: FeatureSpec,
+    notifications: broadcast::Sender<()>,
 }
 
 impl SingleFeatureRepository {
@@ -272,14 +292,81 @@ impl SingleFeatureRepository {
         spec: FeatureSpec,
         migration_sql: &str,
     ) -> Result<Self, RepoError> {
-        let repo = Self { pool, spec };
-        for stmt in migration_sql.split(';') {
-            let trimmed = stmt.trim();
-            if !trimmed.is_empty() {
-                sqlx::query(trimmed).execute(&repo.pool).await?;
+        for name in [spec.table_name, spec.prefix] {
+            if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+                return Err(RepoError::InvalidSpec);
             }
         }
-        Ok(repo)
+        if spec.event_type.contains(['\n', '\r']) || spec.code.is_empty() {
+            return Err(RepoError::InvalidSpec);
+        }
+        // Connection pragmas must be applied before the migration transaction.
+        let mut conn = pool.acquire().await?;
+        sqlx::query("PRAGMA foreign_keys=ON")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("PRAGMA journal_mode=WAL")
+            .execute(&mut *conn)
+            .await?;
+        use sqlx::Connection;
+        let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+        let schema = migration_sql
+            .lines()
+            .filter(|l| {
+                !matches!(
+                    l.trim(),
+                    "PRAGMA foreign_keys = ON;" | "PRAGMA journal_mode = WAL;"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        sqlx::raw_sql(&schema).execute(&mut *tx).await?;
+        let p = spec.prefix;
+        let fields: Vec<String> = sqlx::query_scalar(&format!(
+            "SELECT name FROM pragma_table_info('{p}_idempotency_keys')"
+        ))
+        .fetch_all(&mut *tx)
+        .await?;
+        for column in ["request_sha256", "actor_id"] {
+            if !fields.iter().any(|f| f == column) {
+                sqlx::query(&format!(
+                    "ALTER TABLE {p}_idempotency_keys ADD COLUMN {column} TEXT"
+                ))
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+        sqlx::raw_sql(&format!("
+            CREATE TRIGGER IF NOT EXISTS {p}_immutable_update BEFORE UPDATE ON {p}_usage_ledger
+            BEGIN SELECT RAISE(ABORT, 'append only ledger'); END;
+            CREATE TRIGGER IF NOT EXISTS {p}_immutable_delete BEFORE DELETE ON {p}_usage_ledger
+            BEGIN SELECT RAISE(ABORT, 'append only ledger'); END;
+            CREATE TRIGGER IF NOT EXISTS {p}_immutable_replace BEFORE INSERT ON {p}_usage_ledger
+            WHEN EXISTS (SELECT 1 FROM {p}_usage_ledger WHERE id=NEW.id)
+            BEGIN SELECT RAISE(ABORT, 'append only ledger'); END;
+            CREATE UNIQUE INDEX IF NOT EXISTS {p}_cursor ON {p}_usage_ledger(tenant_id, feature_code, cloudevent_id);
+            CREATE INDEX IF NOT EXISTS {p}_events_tenant ON {p}_event_spans(tenant_id);
+            CREATE TABLE IF NOT EXISTS meet_resilience (
+                feature TEXT NOT NULL, tenant TEXT NOT NULL, tokens REAL NOT NULL, updated INTEGER NOT NULL,
+                failures TEXT NOT NULL DEFAULT '[]', until_ms INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(feature,tenant)
+            );
+        ")).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(Self {
+            pool,
+            spec,
+            notifications: broadcast::channel(64).0,
+        })
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<()> {
+        self.notifications.subscribe()
+    }
+
+    fn notify(&self) {
+        // Subscribers use durable SQLite cursors. No receiver is normal between requests.
+        let _ = self.notifications.send(());
     }
 
     pub fn spec(&self) -> FeatureSpec {
@@ -330,67 +417,51 @@ impl SingleFeatureRepository {
         Ok(())
     }
 
-    pub async fn find_idempotent_response(
+    async fn find_idempotent_response(
         &self,
-        tenant_id: &str,
-        idem_key: &str,
-    ) -> Result<Option<(u16, String)>, RepoError> {
-        let sql = format!(
-            "SELECT status_code, response_json FROM {}_idempotency_keys
-             WHERE tenant_id = ?1 AND feature_code = ?2 AND idempotency_key = ?3",
-            self.spec.prefix
-        );
-        let row = sqlx::query(&sql)
-            .bind(tenant_id)
+        conn: &mut SqliteConnection,
+        tenant: &str,
+        actor: &str,
+        key: &str,
+        hash: &str,
+    ) -> Result<Option<String>, RepoError> {
+        let sql = format!("SELECT actor_id, request_sha256, response_json, status_code FROM {}_idempotency_keys WHERE tenant_id=? AND feature_code=? AND idempotency_key=?",self.spec.prefix);
+        let Some(row) = sqlx::query(&sql)
+            .bind(tenant)
             .bind(self.spec.code)
-            .bind(idem_key)
-            .fetch_optional(&self.pool)
-            .await?;
-
-        Ok(row.map(|r| {
-            let status: i64 = r.get("status_code");
-            let body: String = r.get("response_json");
-            (status as u16, body)
-        }))
+            .bind(key)
+            .fetch_optional(conn)
+            .await?
+        else {
+            return Ok(None);
+        };
+        if row.try_get::<Option<String>, _>("actor_id")?.as_deref() != Some(actor)
+            || row
+                .try_get::<Option<String>, _>("request_sha256")?
+                .as_deref()
+                != Some(hash)
+            || row.try_get::<i64, _>("status_code")? != 201
+        {
+            return Err(RepoError::KeyConflict);
+        }
+        let response: String = row.try_get("response_json")?;
+        serde_json::from_str::<Value>(&response)?;
+        Ok(Some(response))
     }
 
-    pub async fn save_idempotent_response(
+    async fn insert(
         &self,
-        tenant_id: &str,
-        idem_key: &str,
-        record_id: &str,
-        status_code: u16,
-        response_json: &str,
-    ) -> Result<(), RepoError> {
-        let sql = format!(
-            "INSERT OR IGNORE INTO {}_idempotency_keys
-             (tenant_id, feature_code, idempotency_key, record_id, status_code, response_json, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            self.spec.prefix
-        );
-        sqlx::query(&sql)
-            .bind(tenant_id)
-            .bind(self.spec.code)
-            .bind(idem_key)
-            .bind(record_id)
-            .bind(i64::from(status_code))
-            .bind(response_json)
-            .bind(Utc::now().to_rfc3339())
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn create_record(
-        &self,
-        tenant_id: &str,
-        actor_id: &str,
-        payload: &Value,
-        computed: &Value,
-        state_checksum: &str,
-        degraded_mode: bool,
+        tx: &mut SqliteConnection,
+        write: &Write<'_>,
     ) -> Result<(FeatureRecord, CloudEventEnvelope), RepoError> {
+        let Write {
+            tenant_id,
+            actor_id,
+            payload,
+            computed,
+            state_checksum,
+            degraded_mode,
+        } = *write;
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
         let sql = format!(
@@ -408,7 +479,7 @@ impl SingleFeatureRepository {
             .bind(i64::from(degraded_mode))
             .bind(&now)
             .bind(&now)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
 
         let record = FeatureRecord {
@@ -427,15 +498,54 @@ impl SingleFeatureRepository {
 
         let envelope = self
             .append_ledger_and_span(
+                tx,
                 tenant_id,
                 actor_id,
                 &id,
                 "CREATE",
                 state_checksum,
-                serde_json::to_value(&record)?,
+                json!({"operation":"CREATE","id":id,"version":1,"checksum":state_checksum}),
             )
             .await?;
         Ok((record, envelope))
+    }
+
+    async fn create_record(
+        &self,
+        write: Write<'_>,
+        key: Option<(&str, &str)>,
+    ) -> Result<String, RepoError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        if let Some((key, hash)) = key {
+            if let Some(body) = self
+                .find_idempotent_response(&mut tx, write.tenant_id, write.actor_id, key, hash)
+                .await?
+            {
+                tx.commit().await?;
+                return Ok(body);
+            }
+        }
+        let (record, event) = self.insert(&mut tx, &write).await?;
+        let body = serde_json::to_string(&json!({"record":record,"cloudevent":event}))?;
+        if let Some((key, hash)) = key {
+            let sql=format!("INSERT INTO {}_idempotency_keys
+                (tenant_id, feature_code, idempotency_key, record_id, status_code, response_json, created_at, request_sha256, actor_id)
+                VALUES (?, ?, ?, ?, 201, ?, ?, ?, ?)",self.spec.prefix);
+            sqlx::query(&sql)
+                .bind(write.tenant_id)
+                .bind(self.spec.code)
+                .bind(key)
+                .bind(&record.id)
+                .bind(&body)
+                .bind(&record.created_at)
+                .bind(hash)
+                .bind(write.actor_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        self.notify();
+        Ok(body)
     }
 
     pub async fn list_records(&self, tenant_id: &str) -> Result<Vec<FeatureRecord>, RepoError> {
@@ -452,6 +562,16 @@ impl SingleFeatureRepository {
     }
 
     pub async fn get_record(&self, tenant_id: &str, id: &str) -> Result<FeatureRecord, RepoError> {
+        let mut conn = self.pool.acquire().await?;
+        self.get_on(&mut conn, tenant_id, id).await
+    }
+
+    async fn get_on(
+        &self,
+        conn: &mut SqliteConnection,
+        tenant_id: &str,
+        id: &str,
+    ) -> Result<FeatureRecord, RepoError> {
         let sql = format!(
             "SELECT id, tenant_id, actor_id, payload_json, computed_json, state_checksum, version, degraded_mode, created_at, updated_at
              FROM {} WHERE tenant_id = ?1 AND id = ?2",
@@ -460,7 +580,7 @@ impl SingleFeatureRepository {
         let row = sqlx::query(&sql)
             .bind(tenant_id)
             .bind(id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(conn)
             .await?
             .ok_or(RepoError::NotFound)?;
         self.row_to_record(&row)
@@ -478,7 +598,8 @@ impl SingleFeatureRepository {
         state_checksum: &str,
         degraded_mode: bool,
     ) -> Result<(FeatureRecord, CloudEventEnvelope), RepoError> {
-        let existing = self.get_record(tenant_id, id).await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let existing = self.get_on(&mut tx, tenant_id, id).await?;
         if existing.version != expected_version {
             return Err(RepoError::VersionConflict {
                 expected: expected_version,
@@ -503,7 +624,7 @@ impl SingleFeatureRepository {
             .bind(tenant_id)
             .bind(id)
             .bind(expected_version)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
 
         if res.rows_affected() == 0 {
@@ -528,15 +649,17 @@ impl SingleFeatureRepository {
         };
 
         let envelope = self
-            .append_ledger_and_span(
+            .append_ledger_and_span(&mut tx,
                 tenant_id,
                 actor_id,
                 id,
                 "UPDATE",
                 state_checksum,
-                serde_json::to_value(&updated)?,
+                json!({"operation":"UPDATE","id":id,"version":next_version,"checksum":state_checksum}),
             )
             .await?;
+        tx.commit().await?;
+        self.notify();
         Ok((updated, envelope))
     }
 
@@ -546,7 +669,8 @@ impl SingleFeatureRepository {
         actor_id: &str,
         id: &str,
     ) -> Result<CloudEventEnvelope, RepoError> {
-        let existing = self.get_record(tenant_id, id).await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let existing = self.get_on(&mut tx, tenant_id, id).await?;
         let sql = format!(
             "DELETE FROM {} WHERE tenant_id = ?1 AND id = ?2",
             self.spec.table_name
@@ -554,41 +678,67 @@ impl SingleFeatureRepository {
         sqlx::query(&sql)
             .bind(tenant_id)
             .bind(id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
 
-        self.append_ledger_and_span(
-            tenant_id,
-            actor_id,
-            id,
-            "DELETE",
-            &existing.state_checksum,
-            json!({ "deleted_id": id, "previous_version": existing.version }),
-        )
-        .await
+        // Keep a tombstone for the key, without retaining the deleted payload.
+        sqlx::query(&format!("UPDATE {}_idempotency_keys SET response_json='null', status_code=410 WHERE tenant_id=? AND feature_code=? AND record_id=?",self.spec.prefix))
+            .bind(tenant_id).bind(self.spec.code).bind(id).execute(&mut *tx).await?;
+        let event = self
+            .append_ledger_and_span(
+                &mut tx,
+                tenant_id,
+                actor_id,
+                id,
+                "DELETE",
+                &existing.state_checksum,
+                json!({ "deleted_id": id, "previous_version": existing.version }),
+            )
+            .await?;
+        tx.commit().await?;
+        self.notify();
+        Ok(event)
     }
 
-    pub async fn recent_events(
+    pub async fn recent_events(&self, tenant: &str) -> Result<Vec<CloudEventEnvelope>, RepoError> {
+        self.events_after(tenant, None).await
+    }
+
+    pub async fn events_after(
         &self,
-        tenant_id: &str,
+        tenant: &str,
+        cursor: Option<&str>,
     ) -> Result<Vec<CloudEventEnvelope>, RepoError> {
-        let sql = format!(
-            "SELECT s.envelope_json
-             FROM {p}_event_spans s
-             INNER JOIN {p}_usage_ledger l ON l.id = s.ledger_id
-             WHERE l.tenant_id = ?1 AND l.feature_code = ?2
-             ORDER BY l.created_at DESC LIMIT 25",
-            p = self.spec.prefix
-        );
-        let rows = sqlx::query(&sql)
-            .bind(tenant_id)
+        let p = self.spec.prefix;
+        let (start, order) = if cursor == Some("") {
+            (0, "ASC")
+        } else if let Some(id) = cursor {
+            let sql=format!("SELECT s.rowid FROM {p}_event_spans s JOIN {p}_usage_ledger l ON l.id=s.ledger_id AND s.tenant_id=l.tenant_id WHERE l.tenant_id=? AND l.feature_code=? AND l.cloudevent_id=?");
+            let seq: i64 = sqlx::query_scalar(&sql)
+                .bind(tenant)
+                .bind(self.spec.code)
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?
+                .ok_or(RepoError::InvalidCursor)?;
+            (seq, "ASC")
+        } else {
+            (0, "DESC")
+        };
+        let sql=format!("SELECT s.envelope_json FROM {p}_event_spans s JOIN {p}_usage_ledger l ON l.id=s.ledger_id AND l.tenant_id=s.tenant_id
+                        WHERE s.tenant_id=? AND l.feature_code=? AND s.rowid>? ORDER BY s.rowid {order} LIMIT 25");
+        let rows: Vec<String> = sqlx::query_scalar(&sql)
+            .bind(tenant)
             .bind(self.spec.code)
+            .bind(start)
             .fetch_all(&self.pool)
             .await?;
-        let mut events = Vec::with_capacity(rows.len());
-        for row in rows {
-            let raw: String = row.get("envelope_json");
-            events.push(serde_json::from_str(&raw)?);
+        let mut events = rows
+            .into_iter()
+            .map(|raw| serde_json::from_str::<CloudEventEnvelope>(&raw))
+            .collect::<Result<Vec<_>, _>>()?;
+        if cursor.is_none() {
+            events.reverse();
         }
         Ok(events)
     }
@@ -603,12 +753,13 @@ impl SingleFeatureRepository {
             .bind(self.spec.code)
             .fetch_one(&self.pool)
             .await?;
-        Ok(row.get("cnt"))
+        Ok(row.try_get("cnt")?)
     }
 
     #[allow(clippy::too_many_arguments)]
     async fn append_ledger_and_span(
         &self,
+        conn: &mut SqliteConnection,
         tenant_id: &str,
         actor_id: &str,
         record_id: &str,
@@ -643,7 +794,7 @@ impl SingleFeatureRepository {
             .bind(&envelope.event_type)
             .bind(checksum)
             .bind(&now)
-            .execute(&self.pool)
+            .execute(&mut *conn)
             .await?;
 
         let span_sql = format!(
@@ -657,28 +808,28 @@ impl SingleFeatureRepository {
             .bind(tenant_id)
             .bind(serde_json::to_string(&envelope)?)
             .bind(&now)
-            .execute(&self.pool)
+            .execute(&mut *conn)
             .await?;
 
         Ok(envelope)
     }
 
     fn row_to_record(&self, row: &sqlx::sqlite::SqliteRow) -> Result<FeatureRecord, RepoError> {
-        let payload_str: String = row.get("payload_json");
-        let computed_str: String = row.get("computed_json");
-        let degraded_int: i64 = row.get("degraded_mode");
+        let payload_str: String = row.try_get("payload_json")?;
+        let computed_str: String = row.try_get("computed_json")?;
+        let degraded_int: i64 = row.try_get("degraded_mode")?;
         Ok(FeatureRecord {
-            id: row.get("id"),
+            id: row.try_get("id")?,
             feature_code: self.spec.code.to_string(),
-            tenant_id: row.get("tenant_id"),
-            actor_id: row.get("actor_id"),
+            tenant_id: row.try_get("tenant_id")?,
+            actor_id: row.try_get("actor_id")?,
             payload: serde_json::from_str(&payload_str)?,
             computed: serde_json::from_str(&computed_str)?,
-            state_checksum: row.get("state_checksum"),
-            version: row.get("version"),
+            state_checksum: row.try_get("state_checksum")?,
+            version: row.try_get("version")?,
             degraded_mode: degraded_int != 0,
-            created_at: row.get("created_at"),
-            updated_at: row.get("updated_at"),
+            created_at: row.try_get("created_at")?,
+            updated_at: row.try_get("updated_at")?,
         })
     }
 }
@@ -700,7 +851,7 @@ impl ApiResponse {
         Self {
             status,
             headers,
-            body: serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_string()),
+            body: value.to_string(),
         }
     }
 
@@ -732,6 +883,7 @@ impl ApiResponse {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PatchEnvelope {
     expected_version: i64,
     payload: Value,
@@ -740,13 +892,19 @@ struct PatchEnvelope {
 pub type FeatureEvaluator =
     fn(&Value, &str, &SigningSecret, bool) -> Result<(Value, String), String>;
 
+fn unavailable() -> ApiResponse {
+    ApiResponse::json(
+        StatusCode::SERVICE_UNAVAILABLE,
+        json!({"error":"storage_unavailable","retryable":true,"correlation_id":Uuid::new_v4()}),
+    )
+}
+
 pub struct SingleFeatureApp {
     pub auth: Arc<MeetAuthGuard>,
     pub repo: Arc<SingleFeatureRepository>,
     pub signing_secret: SigningSecret,
-    pub circuit_breaker: Arc<TenantCircuitBreaker>,
-    pub rate_limiter: Arc<TenantRateLimiter>,
     evaluator: FeatureEvaluator,
+    shared: Arc<dyn ResilienceStore>,
 }
 
 impl SingleFeatureApp {
@@ -758,17 +916,24 @@ impl SingleFeatureApp {
         rate_limit_refill_per_sec: f64,
         evaluator: FeatureEvaluator,
     ) -> Self {
+        let shared = Arc::new(SqliteResilience::new(
+            repo.pool.clone(),
+            repo.spec.code,
+            rate_limit_capacity,
+            rate_limit_refill_per_sec,
+        ));
         Self {
+            shared,
             auth,
             repo,
             signing_secret,
-            circuit_breaker: Arc::new(TenantCircuitBreaker::new(5, 30, 30)),
-            rate_limiter: Arc::new(TenantRateLimiter::new(
-                rate_limit_capacity,
-                rate_limit_refill_per_sec,
-            )),
             evaluator,
         }
+    }
+
+    pub fn with_resilience(mut self, store: Arc<dyn ResilienceStore>) -> Self {
+        self.shared = store;
+        self
     }
 
     fn match_route<'a>(&self, path: &'a str) -> Option<(Option<&'a str>, bool)> {
@@ -807,10 +972,7 @@ impl SingleFeatureApp {
         let principal = match self.auth.authenticate_headers(headers).await {
             Ok(p) => p,
             Err(e) => {
-                return ApiResponse::json(
-                    e.status_code(),
-                    json!({ "error": "auth_failed", "message": e.to_string() }),
-                );
+                return ApiResponse::json(e.status_code(), json!({ "error": "auth_failed" }));
             }
         };
 
@@ -829,7 +991,7 @@ impl SingleFeatureApp {
             .auth
             .authorize(&principal, &principal.tenant_id, required_perm)
         {
-            let _ = self
+            if self
                 .auth
                 .record_audit(
                     &principal.tenant_id,
@@ -838,14 +1000,22 @@ impl SingleFeatureApp {
                     "DENIED",
                     Some(&e.to_string()),
                 )
-                .await;
+                .await
+                .is_err()
+            {
+                return unavailable();
+            }
             return ApiResponse::json(
                 e.status_code(),
                 json!({ "error": "forbidden", "message": e.to_string() }),
             );
         }
 
-        if !self.rate_limiter.try_acquire(&principal.tenant_id) {
+        let permit = match self.shared.acquire(&principal.tenant_id).await {
+            Ok(v) => v,
+            Err(_) => return unavailable(),
+        };
+        if !permit.allowed {
             return ApiResponse::json(
                 StatusCode::TOO_MANY_REQUESTS,
                 json!({
@@ -863,24 +1033,31 @@ impl SingleFeatureApp {
                     json!({ "error": "stream_requires_get" }),
                 );
             }
-            return match self.repo.recent_events(&principal.tenant_id).await {
+            let cursor = match headers.get("last-event-id").map(|v| v.to_str()).transpose() {
+                Ok(v) => v,
+                Err(_) => {
+                    return ApiResponse::json(
+                        StatusCode::BAD_REQUEST,
+                        json!({"error":"invalid_cursor"}),
+                    )
+                }
+            };
+            return match self.repo.events_after(&principal.tenant_id, cursor).await {
+                Err(RepoError::InvalidCursor) => {
+                    ApiResponse::json(StatusCode::CONFLICT, json!({"error":"unknown_cursor"}))
+                }
                 Ok(events) => {
                     let frames: String = events.iter().map(|e| e.to_sse_frame()).collect();
                     ApiResponse::sse(frames)
                 }
-                Err(e) => ApiResponse::json(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    json!({ "error": "stream_error", "message": e.to_string() }),
-                ),
+                Err(_) => unavailable(),
             };
         }
 
-        let db_degraded = self
-            .repo
-            .is_tenant_degraded(&principal.tenant_id)
-            .await
-            .unwrap_or(false);
-        let degraded = db_degraded || self.circuit_breaker.is_open(&principal.tenant_id);
+        let degraded = match self.repo.is_tenant_degraded(&principal.tenant_id).await {
+            Ok(v) => v || permit.degraded,
+            Err(_) => return unavailable(),
+        };
 
         match (method, record_id) {
             (Method::GET, None) => match self.repo.list_records(&principal.tenant_id).await {
@@ -893,10 +1070,7 @@ impl SingleFeatureApp {
                         "items": records
                     }),
                 ),
-                Err(e) => ApiResponse::json(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    json!({ "error": "db_error", "message": e.to_string() }),
-                ),
+                Err(_) => unavailable(),
             },
             (Method::GET, Some(id)) => match self.repo.get_record(&principal.tenant_id, id).await {
                 Ok(record) => ApiResponse::json(StatusCode::OK, json!(record)),
@@ -904,30 +1078,28 @@ impl SingleFeatureApp {
                     StatusCode::NOT_FOUND,
                     json!({ "error": "not_found", "id": id }),
                 ),
-                Err(e) => ApiResponse::json(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    json!({ "error": "db_error", "message": e.to_string() }),
-                ),
+                Err(_) => unavailable(),
             },
             (Method::POST, None) => {
-                let idem_key = headers
-                    .get("idempotency-key")
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-
-                if let Some(key) = idem_key {
-                    if let Ok(Some((status, cached))) = self
-                        .repo
-                        .find_idempotent_response(&principal.tenant_id, key)
-                        .await
-                    {
-                        return ApiResponse::raw_json(
-                            StatusCode::from_u16(status).unwrap_or(StatusCode::CREATED),
-                            cached,
-                        );
-                    }
-                }
+                let request_hash = sha256_hex(body);
+                let idem_key = match headers.get("idempotency-key") {
+                    None => None,
+                    Some(value) => match value.to_str() {
+                        Ok(v)
+                            if !v.trim().is_empty()
+                                && v.len() <= 128
+                                && headers.get_all("idempotency-key").iter().count() == 1 =>
+                        {
+                            Some((v.trim(), request_hash.as_str()))
+                        }
+                        _ => {
+                            return ApiResponse::json(
+                                StatusCode::BAD_REQUEST,
+                                json!({"error":"invalid_idempotency_key"}),
+                            )
+                        }
+                    },
+                };
 
                 let payload: Value = match serde_json::from_slice(body) {
                     Ok(v) => v,
@@ -954,43 +1126,41 @@ impl SingleFeatureApp {
                     }
                 };
 
-                match self
-                    .repo
-                    .create_record(
-                        &principal.tenant_id,
-                        &principal.actor_id,
-                        &payload,
-                        &computed,
-                        &checksum,
-                        degraded,
-                    )
-                    .await
-                {
-                    Ok((record, envelope)) => {
-                        self.circuit_breaker.record_success(&principal.tenant_id);
-                        let resp_val = json!({ "record": record, "cloudevent": envelope });
-                        let resp_str =
-                            serde_json::to_string(&resp_val).unwrap_or_else(|_| "{}".to_string());
-                        if let Some(key) = idem_key {
-                            let _ = self
-                                .repo
-                                .save_idempotent_response(
-                                    &principal.tenant_id,
-                                    key,
-                                    &record.id,
-                                    StatusCode::CREATED.as_u16(),
-                                    &resp_str,
-                                )
-                                .await;
+                let write = Write {
+                    tenant_id: &principal.tenant_id,
+                    actor_id: &principal.actor_id,
+                    payload: &payload,
+                    computed: &computed,
+                    state_checksum: &checksum,
+                    degraded_mode: degraded,
+                };
+                match self.repo.create_record(write, idem_key).await {
+                    Ok(response) => {
+                        // A durable success must never be presented as a failed write.
+                        if self
+                            .shared
+                            .outcome(&principal.tenant_id, true)
+                            .await
+                            .is_err()
+                        {
+                            eprintln!("meet-ops: unable to update the shared circuit after commit");
                         }
-                        ApiResponse::raw_json(StatusCode::CREATED, resp_str)
+                        ApiResponse::raw_json(StatusCode::CREATED, response)
                     }
-                    Err(e) => {
-                        self.circuit_breaker.record_failure(&principal.tenant_id);
-                        ApiResponse::json(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            json!({ "error": "persist_failed", "message": e.to_string() }),
-                        )
+                    Err(RepoError::KeyConflict) => ApiResponse::json(
+                        StatusCode::CONFLICT,
+                        json!({"error":"idempotency_conflict"}),
+                    ),
+                    Err(_) => {
+                        if self
+                            .shared
+                            .outcome(&principal.tenant_id, false)
+                            .await
+                            .is_err()
+                        {
+                            return unavailable();
+                        }
+                        unavailable()
                     }
                 }
             }
@@ -1050,10 +1220,7 @@ impl SingleFeatureApp {
                             "actual_version": actual
                         }),
                     ),
-                    Err(e) => ApiResponse::json(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        json!({ "error": "update_failed", "message": e.to_string() }),
-                    ),
+                    Err(_) => unavailable(),
                 }
             }
             (Method::DELETE, Some(id)) => {
@@ -1070,10 +1237,7 @@ impl SingleFeatureApp {
                         StatusCode::NOT_FOUND,
                         json!({ "error": "not_found", "id": id }),
                     ),
-                    Err(e) => ApiResponse::json(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        json!({ "error": "delete_failed", "message": e.to_string() }),
-                    ),
+                    Err(_) => unavailable(),
                 }
             }
             _ => ApiResponse::json(
