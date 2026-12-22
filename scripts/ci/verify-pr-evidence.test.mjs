@@ -61,6 +61,18 @@ test('fails when diff introduces spoofable identity headers, skipped tests, or F
 
 test('fails when test report has failed > 0, skipped > 0, or passed === 0', () => {
   assert.ok(validateTestReport({ passed: 0, failed: 0, skipped: 0, suites: [] }).length >= 2);
-  assert.ok(validateTestReport({ passed: 5, failed: 1, skipped: 0, suites: [{ name: 'a' }] }).length === 1);
-  assert.ok(validateTestReport({ passed: 5, failed: 0, skipped: 2, suites: [{ name: 'a' }] }).length === 1);
+  assert.ok(validateTestReport({ passed: 5, failed: 1, skipped: 0, suites: [{ name: 'a', passed: 5, failed: 0, skipped: 0 }] }).length === 1);
+  assert.ok(validateTestReport({ passed: 5, failed: 0, skipped: 2, suites: [{ name: 'a', passed: 5, failed: 0, skipped: 0 }] }).length === 1);
+});
+
+test('rejects mismatched totals, duplicate suites, empty suites and skipped cases', () => {
+  const suite = VALID_REPORT.suites[0];
+  for (const suites of [[{ ...suite, passed: 1 }], [suite, suite], [null], [{ ...suite, skipped: 1 }], [{...suite, passed: 0}]]) {
+    assert.ok(validateTestReport({ ...VALID_REPORT, suites }).length > 0);
+  }
+});
+
+test('the trusted scanner definition cannot exempt other additions in its file', () => {
+  const diff = '+++ b/.github/quality/integrity.py\n+// TODO: unfinished';
+  assert.equal(validateDiffText(diff).length, 1);
 });

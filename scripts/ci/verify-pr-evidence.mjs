@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const MASTER_TRACKERS = ['3', '6', '7', '12'];
+const MASTER_TRACKERS = ['3', '6', '7', '12', '18'];
 
 const FORBIDDEN_DIFF_PATTERNS = [
   { name: 'skipped_test', regex: /\b(?:it|test|describe)\.(?:skip|only)\s*\(|#\[ignore\]/ },
@@ -79,6 +79,9 @@ export function validateDiffText(diffText) {
     }
     const added = line.slice(1);
     for (const rule of FORBIDDEN_DIFF_PATTERNS) {
+      // The trusted scanner declares the same literals as the policy it enforces.
+      if (currentFile === '.github/quality/integrity.py' &&
+          rule.name === 'todo_or_fixme' && added.trim() === String.raw`r"|\b(?:todo!|unimplemented!)\s*\(|\b(?:TODO|FIXME)\b|@ts-(?:ignore|nocheck)"`) continue;
       if (rule.regex.test(added)) {
         errors.push(`Forbidden pattern [${rule.name}] in ${currentFile || 'diff'}: ${added.trim().slice(0, 120)}`);
       }
@@ -97,17 +100,30 @@ export function validateTestReport(report) {
   const failed = Number(report.failed ?? -1);
   const skipped = Number(report.skipped ?? -1);
 
-  if (!Number.isFinite(passed) || passed <= 0) {
+  if (!Number.isSafeInteger(report.passed) || passed <= 0) {
     errors.push(`Test report must record passed > 0 (got ${report.passed}).`);
   }
-  if (failed !== 0) {
+  if (report.failed !== 0) {
     errors.push(`Test report must record failed === 0 (got ${report.failed}).`);
   }
-  if (skipped !== 0) {
+  if (report.skipped !== 0) {
     errors.push(`Test report must record skipped === 0 (got ${report.skipped}).`);
   }
   if (!Array.isArray(report.suites) || report.suites.length === 0) {
     errors.push('Test report must contain a non-empty suites array.');
+  } else {
+    const names = new Set();
+    let count = 0;
+    for (const suite of report.suites) {
+      if (!suite || typeof suite.name !== 'string' || !suite.name.trim() || names.has(suite.name) ||
+          !Number.isSafeInteger(suite.passed) || suite.passed < 1 || suite.failed !== 0 || suite.skipped !== 0) {
+        errors.push('Missing, duplicate, empty or unsuccessful suite.');
+        continue;
+      }
+      names.add(suite.name);
+      count += suite.passed;
+    }
+    if (count !== report.passed) errors.push('Suite counts do not match the reported total.');
   }
   return errors;
 }

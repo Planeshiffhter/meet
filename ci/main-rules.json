@@ -3,7 +3,9 @@
     "strict": true,
     "contexts": [
       "Meet Policy",
-      "Meet Verification Gate"
+      "Meet Verification Gate",
+      "Meet quality gate",
+      "Meet verification integrity"
     ]
   },
   "enforce_admins": true,
