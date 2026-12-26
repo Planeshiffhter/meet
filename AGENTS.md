@@ -2,6 +2,12 @@
 
 These instructions apply to AI coding agents working in this repository.
 
+## Mandatory feature implementation and testing
+
+Every contributor and AI agent must follow the [Mandatory Feature Implementation, Testing & Verification Guide](docs/verification.md) and [pinned issue #12](https://github.com/Planeshiffhter/meet/issues/12). Map every requirement to the real entry point, implementation, evidence and observed outcome. Reproduce defects before fixing them. Include unit, integration, end-to-end, negative and regression tests, review security and resource bounds, and run the applicable platform, migration, concurrency, dependency and model checks. Follow the guide's exact local commands and complete the [PR checklist](.github/pull_request_template.md).
+
+Keep incomplete or unverified work in draft. Never lower coverage, hide errors, remove protection or replace assertions to get a passing build. Preserve named regressions in the [test inventory](.github/quality/expected-tests.json) and run the exact CI commands. Record blocked checks and review the actual acceptance path even when CI is green. Changes to the policy or existing tests require independent review of the current commit. Keep this section, the guide, the issue and the checklist consistent. See [the audit](docs/quality-audit.md) for concrete failures and limits.
+
 ## Project Overview
 
 - Meet is a desktop application for recording meetings, transcribing audio, and generating summaries.
@@ -75,3 +81,7 @@ See [build and platform setup](docs/BUILDING.md), [development commands and debu
 - When preparing an issue or PR, read and follow [CONTRIBUTING.md](CONTRIBUTING.md) for duplicate searches, coordination with existing work, branch targets, review expectations, and submission requirements. Local-only edits and investigations do not require a GitHub duplicate search.
 - Do not commit, push, create issues or PRs, or post comments without explicit user authorization for that action. Permission to edit locally is not permission to publish.
 - Before requesting publication authorization, provide related issue/PR links, a concise change explanation, verification results, and known limitations.
+
+## Shared operations contracts
+
+Keep #3, #6, #7, #12 and #18 open. Reference the relevant tracker and feature ID with “Part of”. Check current work before changing public contracts. See [verification](docs/engineering/verification.md) and [controls](docs/engineering/controls.md). Preserve tenant-scoped SQLite WAL storage, verified identities, role checks, versioned REST and authenticated events, and a working console. A contract alone does not complete a feature. Keep feature crates isolated and run formatting, strict Clippy, and every target with the locked manifest. Include negative cases and a recovery procedure in the PR.

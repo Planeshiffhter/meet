@@ -1,0 +1,18 @@
+[package]
+name = "meet-ops-server"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+futures-util = "0.3"
+http = "1"
+meet-auth-guard = { path = "../meet-auth-guard" }
+meet-feature-common = { path = "../meet-feature-common" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "sqlite", "chrono"] }
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["cors", "limit", "timeout"] }
+uuid = { version = "1", features = ["v4"] }
