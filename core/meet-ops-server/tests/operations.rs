@@ -437,3 +437,101 @@ fn service_rejects_nonpersistent_databases_and_conflicting_key_sources() {
     assert!(result.stdout.is_empty());
     assert!(String::from_utf8_lossy(&result.stderr).contains("exactly one"));
 }
+
+#[tokio::test]
+async fn event_identity_and_replay_rows_survive_replacement_attempts() {
+    let (_file, pool, app) = open().await;
+    let h = headers(&app, "team", "author", true).await;
+    assert_eq!(
+        app.handle_request(Method::POST, ROUTE, &h, CREATE)
+            .await
+            .status,
+        201
+    );
+    let before = app.repo.recent_events("team").await.unwrap();
+    assert_eq!(before.len(), 1);
+    let mut writer = pool.acquire().await.unwrap();
+    sqlx::query("PRAGMA recursive_triggers = OFF")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    for command in [
+        "INSERT OR REPLACE INTO meet_ops_usage_ledger SELECT 'alternate',tenant_id,actor_id,feature_code,record_id,operation,cloudevent_id,cloudevent_type,checksum,created_at FROM meet_ops_usage_ledger",
+        "UPDATE meet_ops_event_spans SET envelope_json = '{}'",
+        "DELETE FROM meet_ops_event_spans",
+        "INSERT OR REPLACE INTO meet_ops_event_spans SELECT * FROM meet_ops_event_spans",
+    ] {
+        let result=sqlx::query(command).execute(&mut *writer).await;
+        assert!(result.is_err(),"accepted a change to committed event history: {command}");
+    }
+    drop(writer);
+    assert_eq!(app.repo.count_ledger_entries("team").await.unwrap(), 1);
+    let after = app.repo.recent_events("team").await.unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(before[0].to_sse_frame(), after[0].to_sse_frame());
+}
+
+#[tokio::test]
+async fn registry_checks_grants_aliases_storage_and_conflicts() {
+    use meet_ops_server::{compose, Registration};
+    let (_file, pool, app) = open().await;
+    let root_auth = app.auth.clone();
+    let restricted = meet_feature_common::FeatureSpec {
+        code: "reports",
+        primary_route: "/api/v2/meet/reports",
+        alias_route: "/api/v2/meet/reports-v1",
+        table_name: "reports_pipelines",
+        prefix: "reports",
+        event_type: "reports.created.v1",
+    };
+    let migration = Box::leak(MIGRATION.replace("meet_ops", "reports").into_boxed_str());
+    let register = |spec| Registration {
+        spec,
+        migration,
+        evaluator: evaluate,
+        retain_input: false,
+    };
+    for spec in [
+        PIPELINES,
+        meet_feature_common::FeatureSpec {
+            alias_route: ROUTE,
+            ..restricted
+        },
+        meet_feature_common::FeatureSpec {
+            alias_route: "/api/v2/meet/reports/stream",
+            ..restricted
+        },
+    ] {
+        let other = pipelines(pool.clone(), secret(), None).await.unwrap();
+        assert!(compose(pool.clone(), other, &[register(spec)])
+            .await
+            .is_err());
+    }
+    let api = compose(pool.clone(), app, &[register(restricted)])
+        .await
+        .unwrap();
+    let addr = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local = addr.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(addr, api).await.unwrap() });
+    for (perms, expected) in [
+        (vec!["meet:write", "*"], 403),
+        (vec!["reports:meet:read"], 403),
+        (vec!["reports:meet:write"], 201),
+    ] {
+        let issued = root_auth
+            .issue_api_key("t", "op", &["member"], &perms, None)
+            .await
+            .unwrap();
+        let mut socket = TcpStream::connect(local).await.unwrap();
+        socket.write_all(format!("POST {} HTTP/1.1\r\nHost: {local}\r\nX-API-Key: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",restricted.alias_route,issued.raw_key,CREATE.len()).as_bytes()).await.unwrap();
+        socket.write_all(CREATE).await.unwrap();
+        let response = read_until(&mut socket, "\r\n\r\n").await;
+        assert!(response.starts_with(&format!("HTTP/1.1 {expected}")));
+    }
+    let bodies: Vec<String> = sqlx::query_scalar("SELECT payload_json FROM reports_pipelines")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(bodies, vec!["null"]);
+    server.abort();
+}

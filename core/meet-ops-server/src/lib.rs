@@ -230,12 +230,7 @@ impl Live {
         let Ok(principal) = self.app.auth.authenticate_headers(&self.headers).await else {
             return Ok(None);
         };
-        if self
-            .app
-            .auth
-            .authorize(&principal, &principal.tenant_id, "meet:read")
-            .is_err()
-        {
+        if self.app.check_access(&principal, false).is_err() {
             return Ok(None);
         }
         // Even a lagged receiver catches up in order, including events committed by another process.
@@ -258,3 +253,6 @@ impl Live {
         }
     }
 }
+
+mod runtime;
+pub use runtime::{compose, run, Registration};

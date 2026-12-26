@@ -344,6 +344,20 @@ impl SingleFeatureRepository {
             CREATE TRIGGER IF NOT EXISTS {p}_immutable_replace BEFORE INSERT ON {p}_usage_ledger
             WHEN EXISTS (SELECT 1 FROM {p}_usage_ledger WHERE id=NEW.id)
             BEGIN SELECT RAISE(ABORT, 'append only ledger'); END;
+            CREATE TRIGGER IF NOT EXISTS {p}_immutable_event_identity BEFORE INSERT ON {p}_usage_ledger
+            WHEN EXISTS (SELECT 1 FROM {p}_usage_ledger
+                WHERE tenant_id=NEW.tenant_id AND feature_code=NEW.feature_code AND cloudevent_id=NEW.cloudevent_id)
+            BEGIN SELECT RAISE(ABORT, 'duplicate event identity'); END;
+            CREATE TRIGGER IF NOT EXISTS {p}_span_update BEFORE UPDATE ON {p}_event_spans
+            BEGIN SELECT RAISE(ABORT, 'append only stream'); END;
+            CREATE TRIGGER IF NOT EXISTS {p}_span_delete BEFORE DELETE ON {p}_event_spans
+            BEGIN SELECT RAISE(ABORT, 'append only stream'); END;
+            CREATE TRIGGER IF NOT EXISTS {p}_span_identity BEFORE INSERT ON {p}_event_spans
+            WHEN EXISTS (SELECT 1 FROM {p}_event_spans WHERE id=NEW.id)
+              OR EXISTS (SELECT 1 FROM {p}_event_spans WHERE ledger_id=NEW.ledger_id)
+              OR NOT EXISTS (SELECT 1 FROM {p}_usage_ledger WHERE id=NEW.ledger_id AND tenant_id=NEW.tenant_id)
+            BEGIN SELECT RAISE(ABORT, 'invalid event link'); END;
+            CREATE INDEX IF NOT EXISTS {p}_span_by_ledger ON {p}_event_spans(ledger_id);
             CREATE UNIQUE INDEX IF NOT EXISTS {p}_cursor ON {p}_usage_ledger(tenant_id, feature_code, cloudevent_id);
             CREATE INDEX IF NOT EXISTS {p}_events_tenant ON {p}_event_spans(tenant_id);
             CREATE TABLE IF NOT EXISTS meet_resilience (
@@ -905,6 +919,8 @@ pub struct SingleFeatureApp {
     pub signing_secret: SigningSecret,
     evaluator: FeatureEvaluator,
     shared: Arc<dyn ResilienceStore>,
+    scoped: bool,
+    retain_input: bool,
 }
 
 impl SingleFeatureApp {
@@ -924,10 +940,38 @@ impl SingleFeatureApp {
         ));
         Self {
             shared,
+            scoped: false,
+            retain_input: true,
             auth,
             repo,
             signing_secret,
             evaluator,
+        }
+    }
+
+    /// Limit this application to explicit feature grants. Generic administrator roles
+    /// do not implicitly unlock sensitive feature data.
+    pub fn scoped(mut self, retain_input: bool) -> Self {
+        self.scoped = true;
+        self.retain_input = retain_input;
+        self
+    }
+
+    pub fn check_access(
+        &self,
+        principal: &meet_auth_guard::VerifiedPrincipal,
+        write: bool,
+    ) -> Result<(), AuthError> {
+        let permission = if write { "meet:write" } else { "meet:read" };
+        if self.scoped {
+            let grant = format!("{}:{}", self.repo.spec().code, permission);
+            if !principal.permissions.contains(&grant) {
+                return Err(AuthError::Forbidden("feature grant required".to_owned()));
+            }
+            self.auth.authorize(principal, &principal.tenant_id, &grant)
+        } else {
+            self.auth
+                .authorize(principal, &principal.tenant_id, permission)
         }
     }
 
@@ -987,10 +1031,7 @@ impl SingleFeatureApp {
             }
         };
 
-        if let Err(e) = self
-            .auth
-            .authorize(&principal, &principal.tenant_id, required_perm)
-        {
+        if let Err(e) = self.check_access(&principal, required_perm == "meet:write") {
             if self
                 .auth
                 .record_audit(
@@ -1135,7 +1176,11 @@ impl SingleFeatureApp {
                 let write = Write {
                     tenant_id: &principal.tenant_id,
                     actor_id: &principal.actor_id,
-                    payload: &payload,
+                    payload: if self.retain_input {
+                        &payload
+                    } else {
+                        &Value::Null
+                    },
                     computed: &computed,
                     state_checksum: &checksum,
                     degraded_mode: degraded,
@@ -1203,7 +1248,11 @@ impl SingleFeatureApp {
                         &principal.actor_id,
                         id,
                         patch.expected_version,
-                        &patch.payload,
+                        if self.retain_input {
+                            &patch.payload
+                        } else {
+                            &Value::Null
+                        },
                         &computed,
                         &checksum,
                         degraded,
