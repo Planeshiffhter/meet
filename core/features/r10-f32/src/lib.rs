@@ -55,5 +55,6 @@ pub async fn build_app(
         rate_limit_capacity,
         rate_limit_refill_per_sec,
         evaluate,
-    ))
+    )
+    .scoped(true))
 }

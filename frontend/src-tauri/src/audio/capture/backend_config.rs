@@ -1,8 +1,8 @@
 // Backend configuration for system audio capture
+use log::info;
+use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, RwLock};
-use once_cell::sync::Lazy;
-use log::info;
 
 /// Available audio capture backends
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,20 +51,14 @@ impl AudioCaptureBackend {
         }
     }
 
-    /// Convert to string (lowercase)
-    pub fn to_string(&self) -> String {
-        match self {
-            AudioCaptureBackend::ScreenCaptureKit => "screencapturekit".to_string(),
-            #[cfg(target_os = "macos")]
-            AudioCaptureBackend::CoreAudio => "coreaudio".to_string(),
-        }
-    }
-
     /// Get all available backends for current platform
     pub fn available_backends() -> Vec<Self> {
         #[cfg(target_os = "macos")]
         {
-            vec![AudioCaptureBackend::ScreenCaptureKit, AudioCaptureBackend::CoreAudio]
+            vec![
+                AudioCaptureBackend::ScreenCaptureKit,
+                AudioCaptureBackend::CoreAudio,
+            ]
         }
 
         #[cfg(not(target_os = "macos"))]
@@ -91,7 +85,12 @@ impl Default for AudioCaptureBackend {
 
 impl std::fmt::Display for AudioCaptureBackend {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.name())
+        // The persisted and IPC identifier is lowercase. Use name() for UI labels.
+        f.write_str(match self {
+            Self::ScreenCaptureKit => "screencapturekit",
+            #[cfg(target_os = "macos")]
+            Self::CoreAudio => "coreaudio",
+        })
     }
 }
 
@@ -130,9 +129,7 @@ impl BackendConfig {
 }
 
 /// Global backend configuration instance
-pub static BACKEND_CONFIG: Lazy<Arc<BackendConfig>> = Lazy::new(|| {
-    Arc::new(BackendConfig::new())
-});
+pub static BACKEND_CONFIG: Lazy<Arc<BackendConfig>> = Lazy::new(|| Arc::new(BackendConfig::new()));
 
 /// Get current backend
 pub fn get_current_backend() -> AudioCaptureBackend {
@@ -155,9 +152,22 @@ mod tests {
 
     #[test]
     fn test_backend_to_string() {
-        assert_eq!(AudioCaptureBackend::ScreenCaptureKit.to_string(), "screencapturekit");
+        assert_eq!(
+            AudioCaptureBackend::ScreenCaptureKit.to_string(),
+            "screencapturekit"
+        );
         #[cfg(target_os = "macos")]
         assert_eq!(AudioCaptureBackend::CoreAudio.to_string(), "coreaudio");
+    }
+
+    #[test]
+    fn capture_backend_identifiers_match_persisted_preferences_and_round_trip() {
+        for backend in AudioCaptureBackend::available_backends() {
+            let id = format!("{backend}");
+            assert_eq!(serde_json::to_value(backend).unwrap(), id);
+            assert_eq!(AudioCaptureBackend::from_string(&id), Some(backend));
+            assert_ne!(id, backend.name());
+        }
     }
 
     #[test]
@@ -191,10 +201,16 @@ mod tests {
     #[test]
     fn test_default_backend() {
         #[cfg(target_os = "macos")]
-        assert_eq!(AudioCaptureBackend::default(), AudioCaptureBackend::CoreAudio);
+        assert_eq!(
+            AudioCaptureBackend::default(),
+            AudioCaptureBackend::CoreAudio
+        );
 
         #[cfg(not(target_os = "macos"))]
-        assert_eq!(AudioCaptureBackend::default(), AudioCaptureBackend::ScreenCaptureKit);
+        assert_eq!(
+            AudioCaptureBackend::default(),
+            AudioCaptureBackend::ScreenCaptureKit
+        );
     }
 
     #[test]

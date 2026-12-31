@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 export interface MeetFeatureOpsProps {
   featureId: string;
@@ -11,326 +11,315 @@ export interface MeetFeatureOpsProps {
   defaultPatchPayload: Record<string, unknown>;
 }
 
-interface MeetOpsRecord {
+interface Row {
   id: string;
   version: number;
-  state_checksum: string;
+  computed: unknown;
   degraded_mode: boolean;
-  updated_at: string;
-  computed?: Record<string, unknown>;
+}
+type Mode = 'api_key' | 'bearer';
+const base = process.env.NEXT_PUBLIC_MEET_OPS_API_URL || 'http://127.0.0.1:3100';
+
+export function validatedBase(input: string) {
+  const u = new URL(input);
+  if (
+    (u.protocol !== 'https:' && u.origin !== 'http://127.0.0.1:3100') ||
+    u.username ||
+    u.password ||
+    u.pathname !== '/' ||
+    u.search ||
+    u.hash
+  )
+    throw new Error('Invalid operations server address.');
+  return u.origin;
 }
 
-type AuthMode = 'bearer' | 'api_key';
+export async function readEvents(
+  body: ReadableStream<Uint8Array>,
+  onEvent: (id: string, frame: string) => void,
+) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let pending = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) throw new Error('Connection closed. Reconnect to resume.');
+      pending = (pending + decoder.decode(value, { stream: true })).replaceAll('\r\n', '\n');
+      let boundary = pending.indexOf('\n\n');
+      while (boundary >= 0) {
+        const frame = pending.slice(0, boundary);
+        pending = pending.slice(boundary + 2);
+        const id = frame.match(/^id: (.+)$/m)?.[1];
+        if (id && frame.includes('data: ')) onEvent(id, frame);
+        boundary = pending.indexOf('\n\n');
+      }
+      if (pending.length > 262144) throw new Error('Event exceeds the display limit.');
+    }
+  } finally {
+    await reader.cancel();
+  }
+}
 
-const DEFAULT_API_BASE =
-  process.env.NEXT_PUBLIC_MEET_OPS_API_URL || 'http://127.0.0.1:3100';
-
-export function MeetFeatureOpsClient({
-  featureId,
-  title,
-  endpoint,
-  aliasEndpoint,
-  defaultCreatePayload,
-  defaultPatchPayload,
-}: MeetFeatureOpsProps) {
-  const [apiBase, setApiBase] = useState(DEFAULT_API_BASE);
-  const [authMode, setAuthMode] = useState<AuthMode>('api_key');
+export function MeetFeatureOpsClient(props: MeetFeatureOpsProps) {
+  const [mode, setMode] = useState<Mode>('api_key');
   const [credential, setCredential] = useState('');
-  const [createJson, setCreateJson] = useState(
-    JSON.stringify(defaultCreatePayload, null, 2)
-  );
-  const [patchJson, setPatchJson] = useState(
-    JSON.stringify(defaultPatchPayload, null, 2)
-  );
-  const [records, setRecords] = useState<MeetOpsRecord[]>([]);
-  const [sseLog, setSseLog] = useState<string>('');
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
-
-  const buildHeaders = useCallback(
-    (includeIdempotency?: boolean): Record<string, string> => {
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-      };
-      if (credential.trim()) {
-        if (authMode === 'bearer') {
-          headers.Authorization = `Bearer ${credential.trim()}`;
-        } else {
-          headers['x-api-key'] = credential.trim();
-        }
-      }
-      if (includeIdempotency) {
-        headers['Idempotency-Key'] = `${featureId.toLowerCase()}-${Date.now()}`;
-      }
-      return headers;
-    },
-    [authMode, credential, featureId]
-  );
-
-  const fetchRecords = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(`${apiBase}${endpoint}`, {
-        method: 'GET',
-        headers: buildHeaders(false),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.message || data.error || `HTTP ${res.status}`);
-      }
-      setRecords(Array.isArray(data.items) ? data.items : []);
-      setStatusMessage(`Loaded ${Array.isArray(data.items) ? data.items.length : 0} record(s).`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load records');
-    } finally {
-      setLoading(false);
-    }
-  }, [apiBase, buildHeaders, endpoint]);
-
-  const handleCreate = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const parsed = JSON.parse(createJson);
-      const res = await fetch(`${apiBase}${endpoint}`, {
-        method: 'POST',
-        headers: buildHeaders(true),
-        body: JSON.stringify(parsed),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.message || data.error || `HTTP ${res.status}`);
-      }
-      setStatusMessage(`Created record ${data.record?.id ?? ''}`);
-      await fetchRecords();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Create failed');
-    } finally {
-      setLoading(false);
-    }
-  }, [apiBase, buildHeaders, createJson, endpoint, fetchRecords]);
-
-  const handlePatch = useCallback(
-    async (record: MeetOpsRecord) => {
-      setLoading(true);
-      setError(null);
-      try {
-        const parsed = JSON.parse(patchJson);
-        const res = await fetch(`${apiBase}${endpoint}/${record.id}`, {
-          method: 'PATCH',
-          headers: buildHeaders(false),
-          body: JSON.stringify({
-            expected_version: record.version,
-            payload: parsed,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.message || data.error || `HTTP ${res.status}`);
-        }
-        setStatusMessage(`Updated ${record.id} to v${data.record?.version ?? record.version + 1}`);
-        await fetchRecords();
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Patch failed');
-      } finally {
-        setLoading(false);
-      }
-    },
-    [apiBase, buildHeaders, endpoint, fetchRecords, patchJson]
-  );
-
-  const handleDelete = useCallback(
-    async (id: string) => {
-      setLoading(true);
-      setError(null);
-      try {
-        const res = await fetch(`${apiBase}${endpoint}/${id}`, {
-          method: 'DELETE',
-          headers: buildHeaders(false),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.message || data.error || `HTTP ${res.status}`);
-        }
-        setStatusMessage(`Deleted record ${id}`);
-        await fetchRecords();
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Delete failed');
-      } finally {
-        setLoading(false);
-      }
-    },
-    [apiBase, buildHeaders, endpoint, fetchRecords]
-  );
-
-  const handleFetchStream = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(`${apiBase}${endpoint}/stream`, {
-        method: 'GET',
-        headers: buildHeaders(false),
-      });
-      const text = await res.text();
-      if (!res.ok) {
-        throw new Error(text || `HTTP ${res.status}`);
-      }
-      setSseLog(text || 'No CloudEvents emitted yet.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Stream fetch failed');
-    } finally {
-      setLoading(false);
-    }
-  }, [apiBase, buildHeaders, endpoint]);
-
+  const [revision, setRevision] = useState(0);
+  function reset(value: string) {
+    setCredential(value);
+    setRevision((n) => n + 1);
+  }
   return (
-    <main className="p-6 max-w-5xl mx-auto space-y-6" aria-label={`${featureId} Operations Console`}>
-      <header className="space-y-1">
-        <p className="text-xs font-mono text-gray-500">
-          {featureId} · {endpoint} (alias: {aliasEndpoint})
-        </p>
-        <h1 className="text-2xl font-semibold">{title}</h1>
-      </header>
-
-      <section className="grid grid-cols-1 md:grid-cols-3 gap-3 p-4 border rounded-lg">
-        <label className="flex flex-col text-sm gap-1">
-          <span>API Base URL</span>
-          <input
-            className="border rounded px-2 py-1 text-sm"
-            value={apiBase}
-            onChange={(e) => setApiBase(e.target.value)}
-          />
-        </label>
-        <label className="flex flex-col text-sm gap-1">
-          <span>Auth Mode</span>
+    <section className="p-6 max-w-5xl mx-auto space-y-4" aria-label={props.title}>
+      <h2 className="text-xl font-semibold">{props.title}</h2>
+      <p className="text-sm">
+        Server {base} · {props.featureId}
+      </p>
+      <div className="flex flex-wrap items-end gap-3 rounded-lg border p-4">
+        <label className="grid gap-1">
+          Authentication
           <select
-            className="border rounded px-2 py-1 text-sm"
-            value={authMode}
-            onChange={(e) => setAuthMode(e.target.value as AuthMode)}
+            className="border rounded p-2"
+            value={mode}
+            onChange={(e) => {
+              setMode(e.target.value as Mode);
+              reset('');
+            }}
           >
-            <option value="api_key">API Key (x-api-key)</option>
-            <option value="bearer">Bearer Token (Authorization)</option>
+            <option value="api_key">API key</option>
+            <option value="bearer">Bearer token</option>
           </select>
         </label>
-        <label className="flex flex-col text-sm gap-1">
-          <span>Credential</span>
+        <label className="grid gap-1 flex-1">
+          Credential
           <input
+            className="border rounded p-2"
             type="password"
-            className="border rounded px-2 py-1 text-sm"
-            placeholder="Enter verified API key or JWT"
+            autoComplete="off"
             value={credential}
-            onChange={(e) => setCredential(e.target.value)}
+            onChange={(e) => reset(e.target.value)}
           />
         </label>
-      </section>
-
-      {error && (
-        <div role="alert" className="p-3 rounded bg-red-50 border border-red-200 text-red-700 text-sm">
-          {error}
-        </div>
+        <button type="button" className="rounded border px-3 py-2" onClick={() => reset('')}>
+          Clear session
+        </button>
+      </div>
+      {credential.trim() ? (
+        <Workspace key={revision} {...props} mode={mode} credential={credential.trim()} />
+      ) : (
+        <p>Start the operations service and enter a credential to access tenant records.</p>
       )}
-      {statusMessage && (
-        <div role="status" className="p-3 rounded bg-green-50 border border-green-200 text-green-700 text-sm">
-          {statusMessage}
-        </div>
-      )}
+    </section>
+  );
+}
 
-      <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="space-y-2">
-          <label className="block text-sm font-medium">Create Payload (POST)</label>
+function Workspace({
+  endpoint,
+  defaultCreatePayload,
+  defaultPatchPayload,
+  mode,
+  credential,
+}: MeetFeatureOpsProps & { mode: Mode; credential: string }) {
+  const [createJson, setCreate] = useState(JSON.stringify(defaultCreatePayload, null, 2));
+  const [patchJson, setPatch] = useState(JSON.stringify(defaultPatchPayload, null, 2));
+  const [rows, setRows] = useState<Row[] | null>(null);
+  const [error, setError] = useState('');
+  const [status, setStatus] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [events, setEvents] = useState<string[]>([]);
+  const [watching, setWatching] = useState(false);
+  const [streamError, setStreamError] = useState('');
+  const pending = useRef<AbortController | null>(null);
+  const stream = useRef<AbortController | null>(null);
+  const cursor = useRef('');
+  const retry = useRef<{ body: string; key: string } | null>(null);
+  useEffect(
+    () => () => {
+      pending.current?.abort();
+      stream.current?.abort();
+    },
+    [],
+  );
+  function headers() {
+    const result = new Headers();
+    result.set(
+      mode === 'api_key' ? 'x-api-key' : 'authorization',
+      mode === 'api_key' ? credential : `Bearer ${credential}`,
+    );
+    return result;
+  }
+  async function request(signal: AbortSignal, method: string, id?: string, body?: string) {
+    const h = headers();
+    if (body) h.set('content-type', 'application/json');
+    if (method === 'POST' && body) {
+      if (!retry.current || retry.current.body !== body) retry.current = { key: crypto.randomUUID(), body };
+      h.set('idempotency-key', retry.current.key);
+    }
+    const res = await fetch(validatedBase(base) + endpoint + (id ? `/${encodeURIComponent(id)}` : ''), {
+      method,
+      headers: h,
+      body,
+      signal,
+      redirect: 'error',
+      credentials: 'omit',
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      if (res.status === 409) throw new Error('Conflict. Refresh before retrying.');
+      throw new Error(`Operations request failed (HTTP ${res.status}).`);
+    }
+    return await res.json();
+  }
+  async function run(method: string, row?: Row) {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    const timer = setTimeout(() => controller.abort(), 15000);
+    setBusy(true);
+    setError('');
+    setStatus('');
+    try {
+      if (method !== 'GET') {
+        const body =
+          method === 'POST'
+            ? JSON.stringify(JSON.parse(createJson))
+            : method === 'PATCH'
+              ? JSON.stringify({ expected_version: row?.version, payload: JSON.parse(patchJson) })
+              : undefined;
+        const result = await request(controller.signal, method, row?.id, body);
+        if (method === 'DELETE' ? result.deleted !== true : !result.record?.id)
+          throw new Error('Missing mutation receipt.');
+        if (method === 'POST') retry.current = null;
+        setStatus(
+          method === 'DELETE'
+            ? 'Record deleted.'
+            : `Saved ${result.record.id} at version ${result.record.version}.`,
+        );
+      }
+      const result = await request(controller.signal, 'GET');
+      if (!Array.isArray(result.items)) throw new Error('Malformed record list.');
+      setRows(result.items);
+    } catch (e) {
+      setRows(null);
+      setError(
+        controller.signal.aborted
+          ? 'Request cancelled. Refresh to confirm the saved state.'
+          : e instanceof Error
+            ? e.message
+            : 'Request failed.',
+      );
+    } finally {
+      clearTimeout(timer);
+      pending.current = null;
+      setBusy(false);
+    }
+  }
+  async function toggleStream() {
+    if (stream.current) {
+      stream.current.abort();
+      return;
+    }
+    const controller = new AbortController();
+    stream.current = controller;
+    setWatching(true);
+    setStreamError('');
+    try {
+      const h = headers();
+      if (cursor.current) h.set('last-event-id', cursor.current);
+      const res = await fetch(`${validatedBase(base)}${endpoint}/stream`, {
+        signal: controller.signal,
+        headers: h,
+        credentials: 'omit',
+        cache: 'no-store',
+        redirect: 'error',
+      });
+      if (res.status === 409) {
+        cursor.current = '';
+        setEvents([]);
+        throw new Error('Cursor expired. Reconnect for recent events.');
+      }
+      if (!res.ok || !res.body || !res.headers.get('content-type')?.startsWith('text/event-stream'))
+        throw new Error(`Unable to subscribe (HTTP ${res.status}).`);
+      await readEvents(res.body, (id, frame) => {
+        cursor.current = id;
+        setEvents((prev) => [frame, ...prev].slice(0, 25));
+      });
+    } catch (e) {
+      if (!controller.signal.aborted) setStreamError(e instanceof Error ? e.message : 'Stream failed.');
+    } finally {
+      stream.current = null;
+      setWatching(false);
+    }
+  }
+  return (
+    <div className="space-y-4">
+      <div className="grid gap-4 md:grid-cols-2">
+        <label className="grid gap-2">
+          New record (JSON)
           <textarea
-            rows={10}
-            className="w-full font-mono text-xs border rounded p-2"
+            className="border p-2 rounded font-mono text-sm"
+            rows={8}
             value={createJson}
-            onChange={(e) => setCreateJson(e.target.value)}
+            onChange={(e) => setCreate(e.target.value)}
           />
-          <div className="flex gap-2">
-            <button
-              type="button"
-              disabled={loading}
-              onClick={handleCreate}
-              className="px-3 py-1.5 rounded bg-blue-600 text-white text-sm disabled:opacity-50"
-            >
-              {loading ? 'Working...' : 'Create Record'}
-            </button>
-            <button
-              type="button"
-              disabled={loading}
-              onClick={fetchRecords}
-              className="px-3 py-1.5 rounded border text-sm disabled:opacity-50"
-            >
-              Refresh List
-            </button>
-            <button
-              type="button"
-              disabled={loading}
-              onClick={handleFetchStream}
-              className="px-3 py-1.5 rounded border text-sm disabled:opacity-50"
-            >
-              Load SSE Events
-            </button>
-          </div>
-        </div>
-
-        <div className="space-y-2">
-          <label className="block text-sm font-medium">Patch Payload (Optimistic Lock PATCH)</label>
+        </label>
+        <label className="grid gap-2">
+          Replacement payload (JSON)
           <textarea
-            rows={10}
-            className="w-full font-mono text-xs border rounded p-2"
+            className="border p-2 rounded font-mono text-sm"
+            rows={8}
             value={patchJson}
-            onChange={(e) => setPatchJson(e.target.value)}
+            onChange={(e) => setPatch(e.target.value)}
           />
-        </div>
-      </section>
-
-      <section className="space-y-2">
-        <h2 className="text-lg font-medium">Persisted Records ({records.length})</h2>
-        {records.length === 0 ? (
-          <p className="text-sm text-gray-500">No records loaded yet.</p>
-        ) : (
-          <ul className="space-y-2">
-            {records.map((rec) => (
-              <li key={rec.id} className="p-3 border rounded flex flex-col gap-2">
-                <div className="flex items-center justify-between text-xs font-mono">
-                  <span>
-                    {rec.id} · v{rec.version} · {rec.degraded_mode ? 'DEGRADED' : 'HEALTHY'}
-                  </span>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handlePatch(rec)}
-                      className="px-2 py-1 border rounded text-xs"
-                    >
-                      Patch v{rec.version}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(rec.id)}
-                      className="px-2 py-1 border border-red-300 text-red-700 rounded text-xs"
-                    >
-                      Delete
-                    </button>
-                  </div>
-                </div>
-                <pre className="text-xs bg-gray-50 p-2 rounded overflow-x-auto">
-                  {JSON.stringify(rec.computed ?? rec, null, 2)}
-                </pre>
-              </li>
-            ))}
-          </ul>
+        </label>
+      </div>
+      <div className="flex flex-wrap gap-3">
+        <button
+          className="bg-blue-700 text-white rounded px-3 py-2"
+          type="button"
+          disabled={busy}
+          onClick={() => run('POST')}
+        >
+          Create record
+        </button>
+        <button type="button" disabled={busy} onClick={() => run('GET')}>
+          Refresh list
+        </button>
+        {busy && (
+          <button type="button" onClick={() => pending.current?.abort()}>
+            Cancel request
+          </button>
         )}
-      </section>
-
-      {sseLog && (
-        <section className="space-y-2">
-          <h2 className="text-lg font-medium">CloudEvents SSE Stream</h2>
-          <pre className="text-xs bg-gray-900 text-gray-100 p-3 rounded overflow-x-auto">
-            {sseLog}
-          </pre>
-        </section>
-      )}
-    </main>
+        <button type="button" onClick={toggleStream}>
+          {watching ? 'Stop events' : 'Watch events'}
+        </button>
+      </div>
+      <output>{busy ? 'Working…' : status}</output>
+      {error && <p role="alert">{error}</p>}
+      {rows?.length === 0 && <p>No records in this workspace.</p>}
+      {rows?.map((row) => (
+        <article key={row.id} className="p-3 border rounded space-y-2">
+          <p className="text-xs font-mono">
+            {row.id} · v{row.version} {row.degraded_mode ? '· degraded' : ''}
+          </p>
+          <pre className="overflow-x-auto">{JSON.stringify(row.computed, null, 2)}</pre>
+          <button type="button" className="mr-4 underline" disabled={busy} onClick={() => run('PATCH', row)}>
+            Update v{row.version}
+          </button>
+          <button
+            type="button"
+            className="text-red-700 underline"
+            disabled={busy}
+            onClick={() => {
+              if (window.confirm('Delete this record?')) void run('DELETE', row);
+            }}
+          >
+            Delete
+          </button>
+        </article>
+      ))}
+      {streamError && <p role="alert">{streamError}</p>}
+      {events.length > 0 && <pre className="overflow-x-auto bg-gray-100 p-3">{events.join('\n\n')}</pre>}
+    </div>
   );
 }

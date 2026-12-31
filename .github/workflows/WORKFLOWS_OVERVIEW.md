@@ -2,7 +2,7 @@
 
 This document provides a quick overview of all available CI/CD workflows in this repository.
 
-**Note:** All workflows in this repository use **manual triggers only** (`workflow_dispatch`). There are no automatic triggers from push or pull request events.
+Core CI runs on pull requests to `main`, pushes to `main` and manual dispatch. The trusted policy runs on base-branch pull request events. Packaging and release entry points use manual dispatch. The shared build workflow is reusable.
 
 ## Workflow Files
 
@@ -164,21 +164,11 @@ This document provides a quick overview of all available CI/CD workflows in this
 
 ---
 
-### 8. **pr-main-check.yml** - Validation Check
-**Purpose:** Quick validation of version and configuration
+### 8. Core CI and trusted policy
 
-**Key Features:**
-- No builds triggered
-- Validates version format
-- Shows current branch info
-- Provides next steps guidance
+`pr-main-check.yml` runs on PRs to main, pushes to main and manual dispatch. The **Meet quality gate** aggregates all mandatory checks. The independent `integrity.yml` reads the base branch policy, PR evidence, changed lines and approvals. It reports **Meet verification integrity** on the proposed commit. A maintainer should rerun that workflow after independent review of a protected change. It must never execute PR code.
 
-**Triggers:**
-- Manual dispatch only
-
-**Use When:**
-- Quick configuration check
-- Before running full builds
+See the [guide](../../docs/verification.md) for local reproduction, the [audit](../../docs/quality-audit.md) for scope and gaps, and [the ruleset](../quality/main-ruleset.json) for required status names. Release publication remains manual on main and requires a successful Core CI push run for that exact commit.
 
 ---
 
@@ -242,7 +232,8 @@ Standalone (don't use build.yml):
     |-- build-windows.yml
     |-- build-linux.yml
     |-- build-devtest.yml
-    |-- pr-main-check.yml (validation only)
+    |-- pr-main-check.yml (Core CI and the aggregate quality gate)
+    |-- integrity.yml (trusted base policy for pull requests)
 ```
 
 ---
