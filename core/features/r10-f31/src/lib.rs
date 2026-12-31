@@ -26,10 +26,7 @@ pub fn evaluate(
 ) -> Result<(Value, String), String> {
     let input: feature::F31Input = serde_json::from_value(payload.clone())
         .map_err(|e| format!("invalid R10-F31 payload: {e}"))?;
-    let out = feature::evaluate_f31_sovereign_bundle(&input,
-                    tenant_id,
-                    signing_secret,
-                    degraded,)?;
+    let out = feature::evaluate_f31_sovereign_bundle(&input, tenant_id, signing_secret, degraded)?;
     let checksum = out.state_checksum.clone();
     let val = serde_json::to_value(out).map_err(|e| e.to_string())?;
     Ok((val, checksum))
@@ -58,5 +55,6 @@ pub async fn build_app(
         rate_limit_capacity,
         rate_limit_refill_per_sec,
         evaluate,
-    ))
+    )
+    .scoped(true))
 }
