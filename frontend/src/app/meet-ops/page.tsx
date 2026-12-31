@@ -1,32 +1,49 @@
-'use client';
-
-import React from 'react';
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import Link from 'next/link';
-
-const FEATURE_IDS = Array.from({ length: 80 }, (_, idx) => {
-  const num = String(idx + 1).padStart(2, '0');
-  return { id: `R10-F${num}`, href: `/meet-ops/r10-f${num}` };
-});
+import { MeetFeatureOpsClient } from '@/components/MeetFeatureOpsClient';
 
 export default function MeetOpsHubPage() {
+  const consoles = readdirSync(join(process.cwd(), 'src/app/meet-ops'), { withFileTypes: true })
+    .filter(
+      (entry) =>
+        entry.isDirectory() &&
+        /^r10-f(0[1-9]|[1-7][0-9]|80)$/.test(entry.name) &&
+        readdirSync(join(process.cwd(), 'src/app/meet-ops', entry.name)).includes('page.tsx'),
+    )
+    .map((entry) => entry.name)
+    .sort();
   return (
-    <main className="p-6 max-w-6xl mx-auto space-y-4">
-      <h1 className="text-2xl font-semibold">Meet Operations — 80 Isolated Feature Consoles</h1>
-      <p className="text-sm text-gray-600">
-        Select an individual feature console (R10-F01 through R10-F80). Each route is backed by an
-        isolated 1-feature-per-branch crate and authenticated API.
-      </p>
-      <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-2">
-        {FEATURE_IDS.map((f) => (
-          <Link
-            key={f.id}
-            href={f.href}
-            className="border rounded px-3 py-2 text-center text-sm font-mono hover:bg-gray-100"
-          >
-            {f.id}
-          </Link>
-        ))}
-      </div>
-    </main>
+    <div className="h-screen overflow-y-auto pr-6 pb-12">
+      <header className="max-w-5xl mx-auto px-6 pt-8">
+        <h1 className="text-2xl font-semibold">Meet Operations</h1>
+        <p className="mt-2">
+          Save and validate the order of pipeline steps. Saving a definition does not start a recording.
+        </p>
+        {consoles.length > 0 && (
+          <nav aria-label="Installed feature consoles" className="mt-3 flex gap-3 flex-wrap">
+            {consoles.map((id) => (
+              <Link className="underline" href={`/meet-ops/${id}`} key={id}>
+                {id.toUpperCase()}
+              </Link>
+            ))}
+          </nav>
+        )}
+      </header>
+      <MeetFeatureOpsClient
+        featureId="operations.pipelines"
+        title="Pipeline definitions"
+        endpoint="/api/v2/meet/pipelines"
+        aliasEndpoint="/api/v2/meet/ops-pipelines"
+        defaultCreatePayload={{ name: 'Local transcript', edges: [['Capture', 'Transcribe']] }}
+        defaultPatchPayload={{
+          name: 'Reviewed transcript',
+          edges: [
+            ['Capture', 'Transcribe'],
+            ['Transcribe', 'Review'],
+          ],
+        }}
+      />
+    </div>
   );
 }

@@ -8,6 +8,7 @@ rust-version = "1.77"
 description = "Isolated production crate for R10-F18 (/api/v2/meet/r08-zero-knowledge-e2ee-sensitive-vault-mode)"
 
 [dependencies]
+base64 = "0.22.1"
 bytes = "1.11.1"
 chrono = { version = "0.4.44", features = ["serde"] }
 hex = "0.4.3"
