@@ -22,7 +22,7 @@ async fn isolated_meet_r10_f27_full_crud_alias_security_and_rate_limit() {
         .expect("sqlite memory pool");
     let secret = SigningSecret::new("9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f")
         .expect("valid test secret");
-    let app = build_app(pool, secret, 20.0, 0.0)
+    let app = build_app(pool.clone(), secret, 24.0, 0.0)
         .await
         .expect("build isolated app");
 
@@ -32,7 +32,7 @@ async fn isolated_meet_r10_f27_full_crud_alias_security_and_rate_limit() {
             "tenant-alpha",
             "actor-admin",
             &["admin"],
-            &["meet:read", "meet:write"],
+            &["R10-F27:meet:read", "R10-F27:meet:write"],
             None,
         )
         .await
@@ -43,7 +43,7 @@ async fn isolated_meet_r10_f27_full_crud_alias_security_and_rate_limit() {
             "tenant-alpha",
             "actor-viewer",
             &["viewer"],
-            &["meet:read"],
+            &["R10-F27:meet:read"],
             None,
         )
         .await
@@ -54,21 +54,44 @@ async fn isolated_meet_r10_f27_full_crud_alias_security_and_rate_limit() {
             "tenant-beta",
             "actor-beta",
             &["admin"],
-            &["meet:read", "meet:write"],
+            &["R10-F27:meet:read", "R10-F27:meet:write"],
             None,
         )
         .await
         .expect("beta key");
+
+    let general = app
+        .auth
+        .issue_api_key(
+            "tenant-alpha",
+            "general-admin",
+            &["admin"],
+            &["meet:read", "meet:write"],
+            None,
+        )
+        .await
+        .unwrap();
+    for method in [Method::GET, Method::POST] {
+        let response = app
+            .handle_request(
+                method,
+                FEATURE_SPEC.primary_route,
+                &auth_headers(&general.raw_key),
+                b"{}",
+            )
+            .await;
+        assert_eq!(response.status, StatusCode::FORBIDDEN);
+    }
 
     let mut spoofed = HeaderMap::new();
     for (parts, val) in [
         (&["x", "tenant", "id"][..], "tenant-alpha"),
         (&["x", "actor", "id"][..], "actor-admin"),
         (&["x", "actor", "roles"][..], "admin"),
-        (&["x", "actor", "permissions"][..], "meet:write"),
+        (&["x", "actor", "permissions"][..], "R10-F27:meet:write"),
     ] {
-        let name = http::header::HeaderName::from_bytes(parts.join("-").as_bytes())
-            .expect("valid header");
+        let name =
+            http::header::HeaderName::from_bytes(parts.join("-").as_bytes()).expect("valid header");
         spoofed.insert(name, HeaderValue::from_static(val));
     }
     let unauth = app
@@ -86,20 +109,21 @@ async fn isolated_meet_r10_f27_full_crud_alias_security_and_rate_limit() {
         .await;
     assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
 
+    let prev_audit_hash = "0".repeat(64);
     let create_payload = json!({
-                "idp_protocol": "oidc",
-                "scim_group": "eng-admins",
-                "mapped_role": "admin",
-                "member_ids": ["alice", "bob"],
-                "prev_audit_hash": PREV_AUDIT_HASH
-            });
-    let patch_payload = json!({
-                "idp_protocol": "saml2",
-                "scim_group": "eng-admins",
-                "mapped_role": "admin",
-                "member_ids": ["alice", "bob", "carol"],
-                "prev_audit_hash": PREV_AUDIT_HASH
-            });
+        "idp_protocol": "oidc",
+        "scim_group": "eng-admins",
+        "mapped_role": "admin",
+        "member_ids": ["alice", "bob"],
+        "prev_audit_hash": prev_audit_hash
+    });
+    let mut patch_payload = json!({
+        "idp_protocol": "saml2",
+        "scim_group": "eng-admins",
+        "mapped_role": "admin",
+        "member_ids": ["alice", "bob", "carol"],
+        "prev_audit_hash": prev_audit_hash
+    });
     let create_body = serde_json::to_vec(&create_payload).expect("serialize create");
     let mut headers = auth_headers(&admin_key.raw_key);
     headers.insert(
@@ -107,6 +131,53 @@ async fn isolated_meet_r10_f27_full_crud_alias_security_and_rate_limit() {
         HeaderValue::from_static("idem-meet-r10-f27-001"),
     );
 
+    // Abort after the record and ledger writes. No part of the mutation may survive.
+    let trigger = format!("CREATE TRIGGER abort_event BEFORE INSERT ON {}_event_spans BEGIN SELECT RAISE(ABORT, 'forced failure'); END", FEATURE_SPEC.prefix);
+    sqlx::query(&trigger).execute(&pool).await.unwrap();
+    let aborted = app
+        .handle_request(
+            Method::POST,
+            FEATURE_SPEC.primary_route,
+            &headers,
+            &create_body,
+        )
+        .await;
+    assert_eq!(aborted.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(app
+        .repo
+        .list_records("tenant-alpha")
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        app.repo.count_ledger_entries("tenant-alpha").await.unwrap(),
+        0
+    );
+    sqlx::query("DROP TRIGGER abort_event")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (created, concurrent) = tokio::join!(
+        app.handle_request(
+            Method::POST,
+            FEATURE_SPEC.primary_route,
+            &headers,
+            &create_body
+        ),
+        app.handle_request(
+            Method::POST,
+            FEATURE_SPEC.alias_route,
+            &headers,
+            &create_body
+        )
+    );
+    assert_eq!(concurrent.status, StatusCode::CREATED);
+    assert_eq!(concurrent.body, created.body);
+    assert_eq!(
+        app.repo.count_ledger_entries("tenant-alpha").await.unwrap(),
+        1
+    );
     let created = app
         .handle_request(
             Method::POST,
@@ -157,6 +228,21 @@ async fn isolated_meet_r10_f27_full_crud_alias_security_and_rate_limit() {
         .await;
     assert_eq!(cross.status, StatusCode::NOT_FOUND);
 
+    let first_hash = created_json["record"]["computed"]["immutable_audit_hash_sha256"].clone();
+    let tip: String = sqlx::query_scalar(
+        "SELECT entry_hash FROM meet_r10_f27_audit WHERE tenant_id='tenant-alpha'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(first_hash, tip);
+    let stale =
+        sqlx::query("UPDATE meet_enterprise_scim_sync_f27 SET version=version+1 WHERE id=?")
+            .bind(id)
+            .execute(&pool)
+            .await;
+    assert!(stale.is_err());
+    patch_payload["prev_audit_hash"] = first_hash;
     let bad_patch =
         serde_json::to_vec(&json!({ "expected_version": 99, "payload": patch_payload }))
             .expect("bad patch");
@@ -170,9 +256,8 @@ async fn isolated_meet_r10_f27_full_crud_alias_security_and_rate_limit() {
         .await;
     assert_eq!(conflict.status, StatusCode::CONFLICT);
 
-    let ok_patch =
-        serde_json::to_vec(&json!({ "expected_version": 1, "payload": patch_payload }))
-            .expect("ok patch");
+    let ok_patch = serde_json::to_vec(&json!({ "expected_version": 1, "payload": patch_payload }))
+        .expect("ok patch");
     let updated = app
         .handle_request(
             Method::PATCH,
@@ -188,6 +273,21 @@ async fn isolated_meet_r10_f27_full_crud_alias_security_and_rate_limit() {
         updated.body
     );
 
+    let previous: String = sqlx::query_scalar(
+        "SELECT previous_hash FROM meet_r10_f27_audit ORDER BY sequence DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(previous, tip);
+    assert!(sqlx::query("DELETE FROM meet_r10_f27_audit")
+        .execute(&pool)
+        .await
+        .is_err());
+    assert!(sqlx::query("UPDATE meet_r10_f27_audit SET version=9")
+        .execute(&pool)
+        .await
+        .is_err());
     let sse = app
         .handle_request(
             Method::GET,
@@ -198,6 +298,15 @@ async fn isolated_meet_r10_f27_full_crud_alias_security_and_rate_limit() {
         .await;
     assert_eq!(sse.status, StatusCode::OK);
     assert!(sse.body.contains(FEATURE_SPEC.event_type));
+
+    let mut resume = headers.clone();
+    let cursor = created_json["cloudevent"]["id"].as_str().unwrap();
+    resume.insert("last-event-id", HeaderValue::from_str(cursor).unwrap());
+    let stream = format!("{}/stream", FEATURE_SPEC.alias_route);
+    let resumed = app.handle_request(Method::GET, &stream, &resume, b"").await;
+    assert_eq!(resumed.status, StatusCode::OK);
+    assert_eq!(resumed.body.matches("id: ").count(), 1);
+    assert!(!resumed.body.contains(cursor));
 
     let del = app
         .handle_request(
@@ -225,4 +334,53 @@ async fn isolated_meet_r10_f27_full_crud_alias_security_and_rate_limit() {
         .await
         .expect("ledger count");
     assert_eq!(ledger_cnt, 3);
+    let stale = app
+        .handle_request(
+            Method::POST,
+            FEATURE_SPEC.primary_route,
+            &headers,
+            &create_body,
+        )
+        .await;
+    assert_eq!(stale.status, StatusCode::CONFLICT);
+    assert_eq!(
+        app.repo.count_ledger_entries("tenant-alpha").await.unwrap(),
+        3
+    );
+    app.auth.revoke_api_key(&admin_key.id).await.unwrap();
+    let revoked = app.handle_request(Method::GET, &stream, &resume, b"").await;
+    assert_eq!(revoked.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn admission_is_shared_by_alias_and_primary_but_isolated_by_tenant() {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let secret = SigningSecret::new("9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f").unwrap();
+    let app = build_app(pool, secret, 1.0, 0.0).await.unwrap();
+    let grant = format!("{}:meet:read", FEATURE_SPEC.code);
+    for tenant in ["tenant-alpha", "tenant-beta"] {
+        let key = app
+            .auth
+            .issue_api_key(tenant, "reader", &["viewer"], &[grant.as_str()], None)
+            .await
+            .unwrap();
+        let headers = auth_headers(&key.raw_key);
+        let first = app
+            .handle_request(Method::GET, FEATURE_SPEC.primary_route, &headers, b"")
+            .await;
+        assert_eq!(first.status, StatusCode::OK);
+        let limited = app
+            .handle_request(Method::GET, FEATURE_SPEC.alias_route, &headers, b"")
+            .await;
+        assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            serde_json::from_str::<Value>(&limited.body).unwrap()["error"],
+            "rate_limit_exceeded"
+        );
+        assert_eq!(app.repo.count_ledger_entries(tenant).await.unwrap(), 0);
+    }
 }
