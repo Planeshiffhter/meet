@@ -1241,7 +1241,7 @@ mod tests {
         assert_eq!(parsed["source"], "import");
     }
 
-    /// Integration test that decodes a real audio file and runs VAD.
+    /// Integration test that decodes a speech recording and runs VAD.
     /// Run with: TEST_AUDIO_PATH=/path/to/audio.mp4 cargo test -- --ignored --nocapture
     #[test]
     #[ignore]
@@ -1285,6 +1285,10 @@ mod tests {
 
             let total_segments = segments.len();
             println!("Found {} segments", total_segments);
+            assert!(
+                total_segments > 0,
+                "VAD missed speech at {redemption_ms} ms"
+            );
 
             if !segments.is_empty() {
                 let durations: Vec<f64> = segments.iter()

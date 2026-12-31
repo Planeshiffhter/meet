@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "model": "dtln-aec-128",
+  "variant": "128",
+  "version": "1.0.0",
+  "upstream": {
+    "repository": "https://github.com/breizhn/DTLN-aec",
+    "commit": "9d24e128b4f409db18227b8babb343016625921f",
+    "license": "MIT"
+  },
+  "sources": [
+    {
+      "path": "pretrained_models/dtln_aec_128_1.tflite",
+      "name": "dtln_aec_128_1.tflite",
+      "size": 1996600,
+      "sha256": "8d241b3a732af8ca140b2e30043e56a6c3c7800c46e22c26f4eea2f70974ad1e",
+      "url": "https://raw.githubusercontent.com/breizhn/DTLN-aec/9d24e128b4f409db18227b8babb343016625921f/pretrained_models/dtln_aec_128_1.tflite"
+    },
+    {
+      "path": "pretrained_models/dtln_aec_128_2.tflite",
+      "name": "dtln_aec_128_2.tflite",
+      "size": 5277012,
+      "sha256": "350bb01a1152ae3cabe09fe5e868ef2f7d8b988a9f22aae44f140195f6493126",
+      "url": "https://raw.githubusercontent.com/breizhn/DTLN-aec/9d24e128b4f409db18227b8babb343016625921f/pretrained_models/dtln_aec_128_2.tflite"
+    },
+    {
+      "path": "LICENSE",
+      "name": "LICENSE-DTLN-aec",
+      "size": 1075,
+      "sha256": "aa95acd8c8a7341bfcdb2823694dcbb27a2a4143e860bb52db1ff0f29c85e5a1",
+      "url": "https://raw.githubusercontent.com/breizhn/DTLN-aec/9d24e128b4f409db18227b8babb343016625921f/LICENSE"
+    }
+  ],
+  "recipe": {
+    "python": "3.11.15",
+    "uv": "0.12.22",
+    "system": "Darwin",
+    "machine": "arm64",
+    "opset": 18,
+    "packages": {
+      "tensorflow": "2.16.2",
+      "tf2onnx": "1.16.1",
+      "onnx": "1.17.0",
+      "onnxruntime": "1.20.1",
+      "numpy": "1.26.4"
+    }
+  },
+  "contract": {
+    "sampleRate": 16000,
+    "blockSize": 512,
+    "hopSize": 128,
+    "outputs": [
+      "Identity",
+      "Identity_1"
+    ],
+    "inputNames": [
+      [
+        "input_3",
+        "input_5",
+        "input_4"
+      ],
+      [
+        "input_6",
+        "input_8",
+        "input_7"
+      ]
+    ],
+    "signalSizes": [
+      257,
+      512
+    ],
+    "stateShape": [
+      1,
+      2,
+      128,
+      2
+    ]
+  },
+  "toolHashes": {
+    "spec.json": "88ea738d68f99d3ead70410b98715cd1f80df000133923fda00240e5b77863ca",
+    "builder.py": "a2234dcdb15f9cf91a3e9cc740c25495661b88348311773e7d5d4e4e669fa1b2",
+    "pyproject.toml": "01cce2acc9c81da1fb2d9073591ed731b29cda06c82cbff72c8aa8bbc25cdd50",
+    "uv.lock": "771fd7c3f34b035a8688e5bd0f76ec163d76d2ceaedbc717a7797053d8d1a0b9"
+  },
+  "files": {
+    "LICENSE-DTLN-aec": {
+      "size": 1075,
+      "sha256": "aa95acd8c8a7341bfcdb2823694dcbb27a2a4143e860bb52db1ff0f29c85e5a1"
+    },
+    "NOTICE": {
+      "size": 365,
+      "sha256": "88077743db9b177f03d0ab948459abf3c7edaff896f8fa43def2f81e8d759a02"
+    },
+    "model_128_1.onnx": {
+      "size": 2004646,
+      "sha256": "74e305de343423518d6a923b0ed82d1b35b4fae9e6ebce3f86b1338a0e8c9f4d"
+    },
+    "model_128_2.onnx": {
+      "size": 5285258,
+      "sha256": "c2419e12133ef310f3c22e55a5ee06e6bbc00073f2096764e5c93093c89ea606"
+    },
+    "validation-summary.json": {
+      "size": 3952,
+      "sha256": "dfdaed3a0915b8b888caeb5654d6515c478c21f915d8d17a1f9c8bcb3e80b28c"
+    }
+  }
+}

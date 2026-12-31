@@ -438,19 +438,28 @@ mod tests {
 
         let received = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let received_clone = received.clone();
+        let audible = Arc::new(AtomicBool::new(false));
+        let heard = audible.clone();
         let stop_clone = stop.clone();
         let handle = std::thread::spawn(move || {
             capture.run(|samples| {
+                if samples
+                    .iter()
+                    .any(|sample| sample.is_finite() && sample.abs() > 1e-5)
+                {
+                    heard.store(true, Ordering::Relaxed);
+                }
                 received_clone.fetch_add(samples.len(), std::sync::atomic::Ordering::Relaxed);
                 if received_clone.load(std::sync::atomic::Ordering::Relaxed) > 48000 * 2 {
                     stop_clone.store(true, std::sync::atomic::Ordering::Release);
                 }
-            });
+            })
         });
 
         std::thread::sleep(std::time::Duration::from_secs(3));
         stop.store(true, std::sync::atomic::Ordering::Release);
-        handle.join().unwrap();
+        handle.join().unwrap().expect("monitor capture failed");
+        assert!(audible.load(Ordering::Relaxed), "received only silence");
 
         let total = received.load(std::sync::atomic::Ordering::Relaxed);
         println!("Received {} samples", total);

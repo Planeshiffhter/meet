@@ -1,23 +1,22 @@
 'use client';
 
-import React from 'react';
 import { MeetFeatureOpsClient } from '@/components/MeetFeatureOpsClient';
 
 const DEFAULT_CREATE_PAYLOAD: Record<string, unknown> = {
-                "sample_rate_hz": 48000,
-                "erle_db": 31.5,
-                "frame_latency_ms": 6.2,
-                "clock_drift_ppm": 25,
-                "double_talk_guard_enabled": true
-            };
+  sample_rate_hz: 48000,
+  erle_db: 31.5,
+  frame_latency_ms: 6.2,
+  clock_drift_ppm: 25,
+  double_talk_guard_enabled: true,
+};
 
 const DEFAULT_PATCH_PAYLOAD: Record<string, unknown> = {
-                "sample_rate_hz": 16000,
-                "erle_db": 29.8,
-                "frame_latency_ms": 5.5,
-                "clock_drift_ppm": -10,
-                "double_talk_guard_enabled": true
-            };
+  sample_rate_hz: 16000,
+  erle_db: 29.8,
+  frame_latency_ms: 5.5,
+  clock_drift_ppm: -10,
+  double_talk_guard_enabled: true,
+};
 
 export default function F41OpsPage() {
   return (

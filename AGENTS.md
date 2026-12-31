@@ -1,10 +1,87 @@
-# Standing Agent & Contributor Engineering Rules (`Planeshiffhter/meet`)
+# Agent Guide for Meet
 
-1. Always verify live open issues (`#3`, `#6`, `#7`, `#12`) and open PRs before starting any batch.
-2. Never use `Closes #3`, `Closes #6`, `Closes #7`, or `Closes #12` — always use `Part of #<tracker> (<FEATURE_IDs>)`.
-3. Every batch implements EXACTLY 5 features at 100% 4-layer production depth:
-   - Real SQLite WAL migrations + `sqlx::SqlitePool` repositories (no in-memory Map adapters).
-   - Real `meet-auth-guard` DB API key + HMAC-SHA256 session verification + validated `MEET_SIGNING_SECRET`.
-   - Dedicated validated REST & SSE routes per feature + exact roadmap slug aliases.
-   - Mounted interactive Next.js CRUD UI page in `frontend/src/app/` wired via authenticated `fetch()`.
-4. All commits must pass `cargo fmt -p <crate> -- --check`, `cargo clippy --locked -p <crate> --all-targets -- -D warnings`, `cargo test --locked -p <crate> --all-targets`, and `node scripts/ci/verify-pr-evidence.mjs` (`PASSED`).
+These instructions apply to AI coding agents working in this repository.
+
+## Mandatory feature implementation and testing
+
+Every contributor and AI agent must follow the [Mandatory Feature Implementation, Testing & Verification Guide](docs/verification.md) and [pinned issue #12](https://github.com/Planeshiffhter/meet/issues/12). Map every requirement to the real entry point, implementation, evidence and observed outcome. Reproduce defects before fixing them. Include unit, integration, end-to-end, negative and regression tests, review security and resource bounds, and run the applicable platform, migration, concurrency, dependency and model checks. Follow the guide's exact local commands and complete the [PR checklist](.github/pull_request_template.md).
+
+Keep incomplete or unverified work in draft. Never lower coverage, hide errors, remove protection or replace assertions to get a passing build. Preserve named regressions in the [test inventory](.github/quality/expected-tests.json) and run the exact CI commands. Record blocked checks and review the actual acceptance path even when CI is green. Changes to the policy or existing tests require independent review of the current commit. Keep this section, the guide, the issue and the checklist consistent. See [the audit](docs/quality-audit.md) for concrete failures and limits.
+
+## Project Overview
+
+- Meet is a desktop application for recording meetings, transcribing audio, and generating summaries.
+- The supported app lives in `frontend/`: Next.js/React provides the UI, and the Rust/Tauri core handles native behavior, audio, persistence, transcription, and summary orchestration.
+- Local transcription uses Whisper or Parakeet. Summaries use the configured local or cloud provider; do not assume every provider runs locally.
+- Frontend code invokes Tauri commands; Rust emits events that update frontend state. Preserve existing command contracts, event payloads, and state ownership.
+- `backend/` is an unsupported legacy archive, not a runtime dependency or a place to add new application behavior. Its FastAPI/CORS behavior is not a supported production API.
+
+See [architecture and audio pipeline](docs/architecture.md), including [frontend/native communication](docs/architecture.md#frontend-and-native-communication) and [model management](docs/architecture.md#transcription-and-model-management).
+
+## Development Commands
+
+Use pnpm 9.15.9. Run these commands from `frontend/`:
+
+Before running desktop dev/build commands, complete the [first-run sidecar setup](docs/BUILDING.md#first-run-sidecar-setup). Installing frontend dependencies alone does not stage `llama-helper`.
+
+| Command | Purpose |
+| --- | --- |
+| `pnpm install --frozen-lockfile` | Install the committed dependency set |
+| `pnpm run tauri:dev` | Run the full desktop app |
+| `pnpm run tauri:build` | Build the desktop app for production |
+
+Use the Tauri app for development and validation; a standalone Next.js server does not exercise native commands, audio, or permissions.
+
+See [build and platform setup](docs/BUILDING.md), [development commands and debugging](docs/BUILDING.md#development-commands-and-debugging), and [GPU acceleration](docs/GPU_ACCELERATION.md) for prerequisites and platform-specific options. After sidecar preparation, prefer the package scripts over clean-run wrappers, which can remove dependencies and generated output.
+
+## Working in This Repository
+
+- Read the relevant source before editing and follow existing patterns. Keep changes focused on the requested problem.
+- Implement native behavior through existing Rust services and Tauri commands/events. Check callers and listeners when changing an interface.
+- Check source and configuration before repeating technical examples or assumptions from documentation.
+
+## Engineering Guardrails
+
+- Preserve both audio outputs: recordings receive mixed audio, while transcription receives VAD-selected speech. A change to one path must not silently break the other.
+- Preserve sample-rate conversions and the channel-drain/flush behavior during recording shutdown. Read the current pipeline and VAD implementation rather than assuming timing constants.
+- Follow existing shared-state synchronization and async boundaries. Do not block async tasks or audio callbacks with expensive work.
+- Use `perf_debug!()` and `perf_trace!()` for hot-path logging that should disappear in release builds. Keep pipeline and worker diagnostics aggregated rather than adding per-chunk logs.
+- Reuse `AudioBufferPool` where applicable instead of adding avoidable audio-buffer allocations.
+- Use Tauri path APIs for application files; do not hardcode platform-specific paths. Preserve platform permission handling.
+- Use "microphone" and "system" consistently for audio-device roles. Keep errors user-friendly and logs diagnostic without exposing private meeting content.
+
+## Source Map
+
+| Area | Start here |
+| --- | --- |
+| Tauri entry point and command registration | [lib.rs](frontend/src-tauri/src/lib.rs) |
+| Meeting persistence | [database/](frontend/src-tauri/src/database/) |
+| Recording commands and lifecycle | [recording_commands.rs](frontend/src-tauri/src/audio/recording_commands.rs), [recording_manager.rs](frontend/src-tauri/src/audio/recording_manager.rs) |
+| Device discovery and platform configuration | [devices/](frontend/src-tauri/src/audio/devices/) |
+| Audio permissions | [permissions.rs](frontend/src-tauri/src/audio/permissions.rs) |
+| Audio capture | [capture/](frontend/src-tauri/src/audio/capture/) |
+| Mixing, resampling, and VAD | [pipeline.rs](frontend/src-tauri/src/audio/pipeline.rs), [vad.rs](frontend/src-tauri/src/audio/vad.rs) |
+| Recording output | [recording_saver.rs](frontend/src-tauri/src/audio/recording_saver.rs) |
+| Transcription providers and workers | [transcription/](frontend/src-tauri/src/audio/transcription/) |
+| Whisper model loading and acceleration | [whisper_engine/](frontend/src-tauri/src/whisper_engine/) |
+| Parakeet model loading and inference | [parakeet_engine/](frontend/src-tauri/src/parakeet_engine/) |
+| Summary providers and orchestration | [summary/](frontend/src-tauri/src/summary/) |
+| Recording UI and shared frontend state | [page.tsx](frontend/src/app/page.tsx), [SidebarProvider.tsx](frontend/src/components/Sidebar/SidebarProvider.tsx), [RecordingStateContext.tsx](frontend/src/contexts/RecordingStateContext.tsx) |
+
+## Verification and Privacy
+
+- Exercise the changed path in the Tauri app when application behavior changes. Check relevant platform permissions, devices, and models for native/audio work.
+- Use existing frontend tests under `frontend/tests/` and Rust tests for the affected subsystem. Inspect their runner and configuration before choosing commands; do not assume a `pnpm test` script exists.
+- For documentation-only changes, check links and any changed commands or configuration rather than building the app unnecessarily.
+- Report exactly what ran, observed results, the platform, and what remains untested. Never invent build, test, or hardware results.
+- Use synthetic or redacted reproduction data. Never share private recordings, transcripts, credentials, or unredacted logs and attachments.
+
+## Issues, PRs, and Authorization
+
+- When preparing an issue or PR, read and follow [CONTRIBUTING.md](CONTRIBUTING.md) for duplicate searches, coordination with existing work, branch targets, review expectations, and submission requirements. Local-only edits and investigations do not require a GitHub duplicate search.
+- Do not commit, push, create issues or PRs, or post comments without explicit user authorization for that action. Permission to edit locally is not permission to publish.
+- Before requesting publication authorization, provide related issue/PR links, a concise change explanation, verification results, and known limitations.
+
+## Shared operations contracts
+
+Keep #3, #6, #7, #12 and #18 open. Reference the relevant tracker and feature ID with “Part of”. Check current work before changing public contracts. See [verification](docs/engineering/verification.md) and [controls](docs/engineering/controls.md). Preserve tenant-scoped SQLite WAL storage, verified identities, role checks, versioned REST and authenticated events, and a working console. A contract alone does not complete a feature. Keep feature crates isolated and run formatting, strict Clippy, and every target with the locked manifest. Include negative cases and a recovery procedure in the PR.
