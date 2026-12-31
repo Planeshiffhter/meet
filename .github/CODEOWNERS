@@ -1,0 +1,11 @@
+* @Planeshiffhter
+/scripts/ci/ @Planeshiffhter
+/core/meet-auth-guard/ @Planeshiffhter
+/ci/ @Planeshiffhter
+# Review changes to the verification path independently of the PR author.
+/.github/ @Planeshiffhter
+/AGENTS.md @Planeshiffhter
+/CONTRIBUTING.md @Planeshiffhter
+/docs/verification.md @Planeshiffhter
+/frontend/tests/ @Planeshiffhter
+/frontend/biome.json @Planeshiffhter

@@ -1452,6 +1452,19 @@ mod tests {
         ));
     }
 
+    async fn read_model_request(socket: &mut tokio::net::TcpStream) -> Vec<u8> {
+        let mut request = Vec::new();
+        let mut buffer = [0_u8; 1024];
+        while !request.ends_with(b"\r\n\r\n") {
+            let count = socket.read(&mut buffer).await.unwrap();
+            assert!(count > 0, "connection closed before request headers");
+            request.extend_from_slice(&buffer[..count]);
+            assert!(request.len() <= 16384, "oversized model request");
+        }
+        assert!(request.starts_with(b"GET /model.bin HTTP/1.1\r\n"));
+        request
+    }
+
     async fn stalled_http_server(
     ) -> (
         String,
@@ -1466,8 +1479,7 @@ mod tests {
 
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = [0_u8; 1024];
-            socket.read(&mut request).await.unwrap();
+            read_model_request(&mut socket).await;
             socket
                 .write_all(
                     b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n",
@@ -1497,19 +1509,7 @@ mod tests {
 
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            let mut buffer = [0_u8; 1024];
-            loop {
-                let bytes_read = socket.read(&mut buffer).await.unwrap();
-                if bytes_read == 0 {
-                    break;
-                }
-
-                request.extend_from_slice(&buffer[..bytes_read]);
-                if request.ends_with(b"\r\n\r\n") {
-                    break;
-                }
-            }
+            let request = read_model_request(&mut socket).await;
             request_sent.send(request).unwrap();
 
             let headers = format!(
@@ -1666,8 +1666,7 @@ mod tests {
 
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = [0_u8; 1024];
-            socket.read(&mut request).await.unwrap();
+            read_model_request(&mut socket).await;
             socket
                 .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n")
                 .await

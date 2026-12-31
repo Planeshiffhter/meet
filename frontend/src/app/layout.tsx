@@ -1,37 +1,31 @@
-'use client'
+'use client';
 
-import './globals.css'
-import { Source_Sans_3 } from 'next/font/google'
-import Sidebar from '@/components/Sidebar'
-import { SidebarProvider } from '@/components/Sidebar/SidebarProvider'
-import MainContent from '@/components/MainContent'
-import AnalyticsProvider from '@/components/AnalyticsProvider'
-import { Toaster, toast } from 'sonner'
-import "sonner/dist/styles.css"
-import { useState, useEffect, useCallback } from 'react'
-import { listen, UnlistenFn } from '@tauri-apps/api/event'
-import { invoke } from '@tauri-apps/api/core'
-import { TooltipProvider } from '@/components/ui/tooltip'
-import { RecordingStateProvider } from '@/contexts/RecordingStateContext'
-import { OllamaDownloadProvider } from '@/contexts/OllamaDownloadContext'
-import { TranscriptProvider } from '@/contexts/TranscriptContext'
-import { ConfigProvider, useConfig } from '@/contexts/ConfigContext'
-import { OnboardingProvider } from '@/contexts/OnboardingContext'
-import { OnboardingFlow } from '@/components/onboarding'
-import { loadBetaFeatures } from '@/types/betaFeatures'
-import { DownloadProgressToastProvider } from '@/components/shared/DownloadProgressToast'
-import { UpdateCheckProvider } from '@/components/UpdateCheckProvider'
-import { RecordingPostProcessingProvider } from '@/contexts/RecordingPostProcessingProvider'
-import { ImportAudioDialog, ImportDropOverlay } from '@/components/ImportAudio'
-import { ImportDialogProvider } from '@/contexts/ImportDialogContext'
-import { isAudioExtension, getAudioFormatsDisplayList } from '@/constants/audioFormats'
-
-
-const sourceSans3 = Source_Sans_3({
-  subsets: ['latin'],
-  weight: ['400', '500', '600', '700'],
-  variable: '--font-source-sans-3',
-})
+import './globals.css';
+import '@fontsource-variable/source-sans-3';
+import { usePathname } from 'next/navigation';
+import Sidebar from '@/components/Sidebar';
+import { SidebarProvider } from '@/components/Sidebar/SidebarProvider';
+import MainContent from '@/components/MainContent';
+import AnalyticsProvider from '@/components/AnalyticsProvider';
+import { Toaster, toast } from 'sonner';
+import 'sonner/dist/styles.css';
+import { useState, useEffect, useCallback } from 'react';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { invoke } from '@tauri-apps/api/core';
+import { TooltipProvider } from '@/components/ui/tooltip';
+import { RecordingStateProvider } from '@/contexts/RecordingStateContext';
+import { OllamaDownloadProvider } from '@/contexts/OllamaDownloadContext';
+import { TranscriptProvider } from '@/contexts/TranscriptContext';
+import { ConfigProvider, useConfig } from '@/contexts/ConfigContext';
+import { OnboardingProvider } from '@/contexts/OnboardingContext';
+import { OnboardingFlow } from '@/components/onboarding';
+import { loadBetaFeatures } from '@/types/betaFeatures';
+import { DownloadProgressToastProvider } from '@/components/shared/DownloadProgressToast';
+import { UpdateCheckProvider } from '@/components/UpdateCheckProvider';
+import { RecordingPostProcessingProvider } from '@/contexts/RecordingPostProcessingProvider';
+import { ImportAudioDialog, ImportDropOverlay } from '@/components/ImportAudio';
+import { ImportDialogProvider } from '@/contexts/ImportDialogContext';
+import { isAudioExtension, getAudioFormatsDisplayList } from '@/constants/audioFormats';
 
 // Module-level component — stable reference across RootLayout re-renders.
 // Defined here (not inside RootLayout) so React never sees a new function type
@@ -63,40 +57,47 @@ function ConditionalImportDialog({
 
 // export { metadata } from './metadata'
 
-export default function RootLayout({
-  children,
-}: {
-  children: React.ReactNode
-}) {
-  const [showOnboarding, setShowOnboarding] = useState(false)
-  const [onboardingCompleted, setOnboardingCompleted] = useState(false)
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  const path = usePathname();
+  const [desktop, setDesktop] = useState(false);
+  useEffect(() => setDesktop('__TAURI_INTERNALS__' in window), []);
+  const webConsole = !desktop && (path === '/meet-ops' || path?.startsWith('/meet-ops/'));
+  return (
+    <html lang="en">
+      <body className="font-sans antialiased">
+        {webConsole ? children : <DesktopShell>{children}</DesktopShell>}
+      </body>
+    </html>
+  );
+}
+
+function DesktopShell({ children }: { children: React.ReactNode }) {
+  const [showOnboarding, setShowOnboarding] = useState(false);
 
   // Import audio state
-  const [showDropOverlay, setShowDropOverlay] = useState(false)
-  const [showImportDialog, setShowImportDialog] = useState(false)
-  const [importFilePath, setImportFilePath] = useState<string | null>(null)
+  const [showDropOverlay, setShowDropOverlay] = useState(false);
+  const [showImportDialog, setShowImportDialog] = useState(false);
+  const [importFilePath, setImportFilePath] = useState<string | null>(null);
 
   useEffect(() => {
     // Check onboarding status first
     invoke<{ completed: boolean } | null>('get_onboarding_status')
       .then((status) => {
-        const isComplete = status?.completed ?? false
-        setOnboardingCompleted(isComplete)
+        const isComplete = status?.completed ?? false;
 
         if (!isComplete) {
-          console.log('[Layout] Onboarding not completed, showing onboarding flow')
-          setShowOnboarding(true)
+          console.log('[Layout] Onboarding not completed, showing onboarding flow');
+          setShowOnboarding(true);
         } else {
-          console.log('[Layout] Onboarding completed, showing main app')
+          console.log('[Layout] Onboarding completed, showing main app');
         }
       })
       .catch((error) => {
-        console.error('[Layout] Failed to check onboarding status:', error)
+        console.error('[Layout] Failed to check onboarding status:', error);
         // Default to showing onboarding if we can't check
-        setShowOnboarding(true)
-        setOnboardingCompleted(false)
-      })
-  }, [])
+        setShowOnboarding(true);
+      });
+  }, []);
 
   // Disable context menu in production
   useEffect(() => {
@@ -112,8 +113,8 @@ export default function RootLayout({
       console.log('[Layout] Received request-recording-toggle from tray');
 
       if (showOnboarding) {
-        toast.error("Please complete setup first", {
-          description: "You need to finish onboarding before you can start recording."
+        toast.error('Please complete setup first', {
+          description: 'You need to finish onboarding before you can start recording.',
         });
       } else {
         // If in main app, forward to useRecordingStart via window event
@@ -123,7 +124,7 @@ export default function RootLayout({
     });
 
     return () => {
-      unlisten.then(fn => fn());
+      unlisten.then((fn) => fn());
     };
   }, [showOnboarding]);
 
@@ -134,13 +135,13 @@ export default function RootLayout({
 
     if (!betaFeatures.importAndRetranscribe) {
       toast.error('Beta feature disabled', {
-        description: 'Enable "Import Audio & Retranscribe" in Settings > Beta to use this feature.'
+        description: 'Enable "Import Audio & Retranscribe" in Settings > Beta to use this feature.',
       });
       return;
     }
 
     // Find the first audio file
-    const audioFile = paths.find(p => {
+    const audioFile = paths.find((p) => {
       const ext = p.split('.').pop()?.toLowerCase();
       return !!ext && isAudioExtension(ext);
     });
@@ -151,7 +152,7 @@ export default function RootLayout({
       setShowImportDialog(true);
     } else if (paths.length > 0) {
       toast.error('Please drop an audio file', {
-        description: `Supported formats: ${getAudioFormatsDisplayList()}`
+        description: `Supported formats: ${getAudioFormatsDisplayList()}`,
       });
     }
   }, []);
@@ -182,7 +183,7 @@ export default function RootLayout({
       });
       if (cleanedUpRef.current) {
         unlistenDragLeave();
-        unlisteners.forEach(u => u());
+        for (const release of unlisteners) release();
         return;
       }
       unlisteners.push(unlistenDragLeave);
@@ -194,7 +195,7 @@ export default function RootLayout({
       });
       if (cleanedUpRef.current) {
         unlistenDrop();
-        unlisteners.forEach(u => u());
+        for (const release of unlisteners) release();
         return;
       }
       unlisteners.push(unlistenDrop);
@@ -204,7 +205,7 @@ export default function RootLayout({
 
     return () => {
       cleanedUpRef.current = true;
-      unlisteners.forEach((unlisten) => unlisten());
+      for (const release of unlisteners) release();
     };
   }, [showOnboarding, handleFileDrop]);
 
@@ -223,61 +224,57 @@ export default function RootLayout({
   }, []);
 
   const handleOnboardingComplete = () => {
-    console.log('[Layout] Onboarding completed, reloading app')
-    setShowOnboarding(false)
-    setOnboardingCompleted(true)
+    console.log('[Layout] Onboarding completed, reloading app');
+    setShowOnboarding(false);
     // Optionally reload the window to ensure all state is fresh
-    window.location.reload()
-  }
+    window.location.reload();
+  };
 
   return (
-    <html lang="en">
-      <body className={`${sourceSans3.variable} font-sans antialiased`}>
-        <AnalyticsProvider>
-          <RecordingStateProvider>
-            <TranscriptProvider>
-              <ConfigProvider>
-                <OllamaDownloadProvider>
-                  <OnboardingProvider>
-                    <UpdateCheckProvider>
-                      <SidebarProvider>
-                        <TooltipProvider>
-                          <RecordingPostProcessingProvider>
-                            <ImportDialogProvider onOpen={handleOpenImportDialog}>
-                              {/* Download progress toast provider - listens for background downloads */}
-                              <DownloadProgressToastProvider />
+    <>
+      <AnalyticsProvider>
+        <RecordingStateProvider>
+          <TranscriptProvider>
+            <ConfigProvider>
+              <OllamaDownloadProvider>
+                <OnboardingProvider>
+                  <UpdateCheckProvider>
+                    <SidebarProvider>
+                      <TooltipProvider>
+                        <RecordingPostProcessingProvider>
+                          <ImportDialogProvider onOpen={handleOpenImportDialog}>
+                            {/* Download progress toast provider - listens for background downloads */}
+                            <DownloadProgressToastProvider />
 
-                              {/* Show onboarding or main app */}
-                              {showOnboarding ? (
-                                <OnboardingFlow onComplete={handleOnboardingComplete} />
-                              ) : (
-                                <div className="flex">
-                                  <Sidebar />
-                                  <MainContent>{children}</MainContent>
-                                </div>
-                              )}
-                              {/* Import audio overlay and dialog */}
-                              <ImportDropOverlay visible={showDropOverlay} />
-                              <ConditionalImportDialog
-                                showImportDialog={showImportDialog}
-                                handleImportDialogClose={handleImportDialogClose}
-                                importFilePath={importFilePath}
-                              />
-                            </ImportDialogProvider>
-                          </RecordingPostProcessingProvider>
-                        </TooltipProvider>
-                      </SidebarProvider>
-                    </UpdateCheckProvider>
-                  </OnboardingProvider>
+                            {/* Show onboarding or main app */}
+                            {showOnboarding ? (
+                              <OnboardingFlow onComplete={handleOnboardingComplete} />
+                            ) : (
+                              <div className="flex">
+                                <Sidebar />
+                                <MainContent>{children}</MainContent>
+                              </div>
+                            )}
+                            {/* Import audio overlay and dialog */}
+                            <ImportDropOverlay visible={showDropOverlay} />
+                            <ConditionalImportDialog
+                              showImportDialog={showImportDialog}
+                              handleImportDialogClose={handleImportDialogClose}
+                              importFilePath={importFilePath}
+                            />
+                          </ImportDialogProvider>
+                        </RecordingPostProcessingProvider>
+                      </TooltipProvider>
+                    </SidebarProvider>
+                  </UpdateCheckProvider>
+                </OnboardingProvider>
+              </OllamaDownloadProvider>
+            </ConfigProvider>
+          </TranscriptProvider>
+        </RecordingStateProvider>
+      </AnalyticsProvider>
 
-                </OllamaDownloadProvider>
-              </ConfigProvider>
-            </TranscriptProvider>
-          </RecordingStateProvider>
-        </AnalyticsProvider>
-
-        <Toaster position="bottom-center" richColors closeButton />
-      </body>
-    </html>
-  )
+      <Toaster position="bottom-center" richColors closeButton />
+    </>
+  );
 }
