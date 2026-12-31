@@ -280,6 +280,49 @@ impl MeetAuthGuard {
         Ok(())
     }
 
+    /// Disable an identity within the authenticated operator's workspace. The
+    /// grant is narrower than either generic administrator or feature write.
+    pub async fn deprovision_actor(
+        &self,
+        headers: &HeaderMap,
+        subject: &str,
+    ) -> Result<(), AuthError> {
+        let operator = self.authenticate_headers(headers).await?;
+        let grant = "R10-F27:scim:deprovision";
+        if !operator.permissions.iter().any(|p| p == grant)
+            || subject.trim().is_empty()
+            || subject != subject.trim()
+            || subject == operator.actor_id
+        {
+            return Err(AuthError::Forbidden(
+                "SCIM operator grant and a distinct subject are required".into(),
+            ));
+        }
+        self.authorize(&operator, &operator.tenant_id, grant)?;
+        let now = Utc::now().to_rfc3339();
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let inserted = sqlx::query("INSERT INTO meet_auth_disabled_actors (tenant_id,actor_id,disabled_at) VALUES (?,?,?) ON CONFLICT(tenant_id,actor_id) DO NOTHING")
+            .bind(&operator.tenant_id).bind(subject).bind(&now).execute(&mut *tx).await?;
+        sqlx::query("UPDATE meet_auth_api_keys SET revoked_at=? WHERE tenant_id=? AND actor_id=? AND revoked_at IS NULL")
+            .bind(&now).bind(&operator.tenant_id).bind(subject).execute(&mut *tx).await?;
+        if inserted.rows_affected() != 0 {
+            sqlx::query("INSERT INTO meet_auth_audit_events (id,tenant_id,actor_id,action,outcome,reason,created_at) VALUES (?,?,?,'SCIM_DEPROVISION','DISABLED',?,?)")
+                .bind(Uuid::new_v4().to_string()).bind(&operator.tenant_id).bind(&operator.actor_id)
+                .bind(subject).bind(&now).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn require_active(&self, tenant: &str, subject: &str) -> Result<(), AuthError> {
+        let disabled: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM meet_auth_disabled_actors WHERE tenant_id=? AND actor_id=?)")
+            .bind(tenant).bind(subject).fetch_one(&self.pool).await?;
+        if disabled {
+            return Err(AuthError::Unauthorized("identity is disabled".into()));
+        }
+        Ok(())
+    }
+
     /// Issue and persist a new SHA-256 hashed API key in SQLite.
     pub async fn issue_api_key(
         &self,
@@ -295,6 +338,7 @@ impl MeetAuthGuard {
             ));
         }
         let rng = SystemRandom::new();
+        self.require_active(tenant_id, actor_id).await?;
         let mut entropy = [0u8; 24];
         rng.fill(&mut entropy)
             .map_err(|_| AuthError::Crypto("CSPRNG failure generating API key".into()))?;
@@ -403,7 +447,10 @@ impl MeetAuthGuard {
             if let Some(token) = auth_str.strip_prefix("Bearer ") {
                 let token = token.trim();
                 if token.starts_with(SESSION_PREFIX) {
-                    return self.verify_session_token(token);
+                    let principal = self.verify_session_token(token)?;
+                    self.require_active(&principal.tenant_id, &principal.actor_id)
+                        .await?;
+                    return Ok(principal);
                 }
                 if token.starts_with("mk_live_") {
                     return self.verify_api_key(token).await;
@@ -465,6 +512,7 @@ impl MeetAuthGuard {
 
         let tenant_id: String = row.try_get("tenant_id")?;
         let actor_id: String = row.try_get("actor_id")?;
+        self.require_active(&tenant_id, &actor_id).await?;
         let roles_json: String = row.try_get("roles_json")?;
         let perms_json: String = row.try_get("permissions_json")?;
         let roles: Vec<String> = serde_json::from_str(&roles_json)

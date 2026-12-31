@@ -384,3 +384,120 @@ async fn admission_is_shared_by_alias_and_primary_but_isolated_by_tenant() {
         assert_eq!(app.repo.count_ledger_entries(tenant).await.unwrap(), 0);
     }
 }
+
+#[path = "../../../meet-ops-server/tests/support/feature_http.rs"]
+mod feature_http;
+
+#[tokio::test]
+async fn mounted_service_isolates_workspaces_and_preserves_replay_across_restart() {
+    let prev_audit_hash = "0".repeat(64);
+    let create_payload = json!({
+        "idp_protocol": "oidc",
+        "scim_group": "eng-admins",
+        "mapped_role": "admin",
+        "member_ids": ["alice", "bob"],
+        "prev_audit_hash": prev_audit_hash
+    });
+    feature_http::exercise(
+        meet_ops_server::Registration {
+            spec: FEATURE_SPEC,
+            migration: meet_r10_f27::MIGRATION_SQL,
+            evaluator: meet_r10_f27::evaluate,
+            retain_input: true,
+        },
+        create_payload,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn scim_disable_is_tenant_local_persistent_and_atomic_with_audit() {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let secret = SigningSecret::new(uuid::Uuid::new_v4().to_string()).unwrap();
+    let auth = meet_auth_guard::MeetAuthGuard::new(pool.clone(), secret.clone())
+        .await
+        .unwrap();
+    let ordinary = auth
+        .issue_api_key("red", "admin", &["admin"], &["R10-F27:meet:write"], None)
+        .await
+        .unwrap();
+    let operator = auth
+        .issue_api_key(
+            "red",
+            "sync",
+            &["operator"],
+            &["R10-F27:scim:deprovision"],
+            None,
+        )
+        .await
+        .unwrap();
+    let local = auth
+        .issue_api_key("red", "member", &["member"], &["meet:read"], None)
+        .await
+        .unwrap();
+    let foreign = auth
+        .issue_api_key("blue", "member", &["member"], &["meet:read"], None)
+        .await
+        .unwrap();
+    let token = auth
+        .issue_session_token(
+            "red",
+            "member",
+            &["member"],
+            &["meet:read"],
+            chrono::Duration::minutes(5),
+        )
+        .unwrap();
+    let mut session = HeaderMap::new();
+    session.insert(
+        "authorization",
+        HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+    );
+    assert!(auth
+        .deprovision_actor(&auth_headers(&ordinary.raw_key), "member")
+        .await
+        .is_err());
+    let headers = auth_headers(&operator.raw_key);
+    sqlx::query("CREATE TRIGGER reject_audit BEFORE INSERT ON meet_auth_audit_events BEGIN SELECT RAISE(ABORT,'audit rejected'); END").execute(&pool).await.unwrap();
+    assert!(auth.deprovision_actor(&headers, "member").await.is_err());
+    assert!(auth.authenticate_headers(&session).await.is_ok());
+    assert!(auth
+        .authenticate_headers(&auth_headers(&local.raw_key))
+        .await
+        .is_ok());
+    sqlx::query("DROP TRIGGER reject_audit")
+        .execute(&pool)
+        .await
+        .unwrap();
+    auth.deprovision_actor(&headers, "member").await.unwrap();
+    auth.deprovision_actor(&headers, "member").await.unwrap();
+    let reopened = meet_auth_guard::MeetAuthGuard::new(pool.clone(), secret)
+        .await
+        .unwrap();
+    assert!(reopened.authenticate_headers(&session).await.is_err());
+    assert!(reopened
+        .authenticate_headers(&auth_headers(&local.raw_key))
+        .await
+        .is_err());
+    assert!(reopened
+        .authenticate_headers(&auth_headers(&foreign.raw_key))
+        .await
+        .is_ok());
+    assert!(reopened
+        .issue_api_key("red", "member", &["member"], &["meet:read"], None)
+        .await
+        .is_err());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM meet_auth_audit_events WHERE action='SCIM_DEPROVISION'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        1
+    );
+}

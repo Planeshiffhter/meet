@@ -33,3 +33,10 @@ CREATE TABLE IF NOT EXISTS meet_auth_audit_events (
 
 CREATE INDEX IF NOT EXISTS idx_meet_auth_audit_tenant_created
     ON meet_auth_audit_events (tenant_id, created_at);
+
+CREATE TABLE IF NOT EXISTS meet_auth_disabled_actors (
+    tenant_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    disabled_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, actor_id)
+);
