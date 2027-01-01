@@ -353,3 +353,27 @@ async fn admission_is_shared_by_alias_and_primary_but_isolated_by_tenant() {
         assert_eq!(app.repo.count_ledger_entries(tenant).await.unwrap(), 0);
     }
 }
+
+#[path = "../../../meet-ops-server/tests/support/feature_http.rs"]
+mod feature_http;
+
+#[tokio::test]
+async fn mounted_service_isolates_workspaces_and_preserves_replay_across_restart() {
+    let create_payload = json!({
+        "sample_rate_hz": 48000,
+        "erle_db": 31.5,
+        "frame_latency_ms": 6.2,
+        "clock_drift_ppm": 25,
+        "double_talk_guard_enabled": true
+    });
+    feature_http::exercise(
+        meet_ops_server::Registration {
+            spec: FEATURE_SPEC,
+            migration: meet_r10_f41::MIGRATION_SQL,
+            evaluator: meet_r10_f41::evaluate,
+            retain_input: true,
+        },
+        create_payload,
+    )
+    .await;
+}
