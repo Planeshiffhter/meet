@@ -1,5 +1,6 @@
 pub use meet_feature_common as resilience;
 pub mod feature;
+pub mod runtime;
 
 use meet_auth_guard::{MeetAuthGuard, SigningSecret};
 use meet_feature_common::{FeatureSpec, SingleFeatureApp, SingleFeatureRepository};

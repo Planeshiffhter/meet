@@ -352,3 +352,27 @@ async fn admission_is_shared_by_alias_and_primary_but_isolated_by_tenant() {
         assert_eq!(app.repo.count_ledger_entries(tenant).await.unwrap(), 0);
     }
 }
+
+#[path = "../../../meet-ops-server/tests/support/feature_http.rs"]
+mod feature_http;
+
+#[tokio::test]
+async fn mounted_service_isolates_workspaces_and_preserves_replay_across_restart() {
+    let wasm_sha256 = meet_feature_common::sha256_hex(b"\0asm\x01\0\0\0");
+    let create_payload = json!({
+        "plugin_id": "crm-summary-sync",
+        "wasm_sha256": wasm_sha256,
+        "requested_capabilities": ["transcript:read", "summary:read"],
+        "cold_start_ms": 12
+    });
+    feature_http::exercise(
+        meet_ops_server::Registration {
+            spec: FEATURE_SPEC,
+            migration: meet_r10_f32::MIGRATION_SQL,
+            evaluator: meet_r10_f32::evaluate,
+            retain_input: true,
+        },
+        create_payload,
+    )
+    .await;
+}
