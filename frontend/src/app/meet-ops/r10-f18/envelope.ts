@@ -20,7 +20,8 @@ function context(tenant: string, scope: string, commitment: string) {
 
 export async function seal(tenant: string, scope: string, raw: string, text: string) {
   const data = encoder.encode(text);
-  if (!data.length || data.length > 65536) throw new Error('Use 1 to 65536 bytes.');
+  // Leave space under the 64 KiB transport cap for base64url and the PATCH envelope.
+  if (!data.length || data.length > 48_000) throw new Error('Use 1 to 48000 bytes.');
   const { key, commitment } = await roomKey(raw);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const additionalData = context(tenant, scope, commitment);

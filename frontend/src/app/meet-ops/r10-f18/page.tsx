@@ -38,7 +38,9 @@ export default function F18OpsPage() {
             }
             form.reset();
           } catch {
-            setError('Check the workspace, room ID, key and message. No data was sent.');
+            setError(
+              'Check the workspace, room ID, key and message. Encryption accepts up to 48,000 bytes. No data was sent.',
+            );
           } finally {
             setBusy(false);
           }

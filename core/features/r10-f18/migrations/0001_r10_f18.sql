@@ -61,3 +61,14 @@ CREATE TABLE IF NOT EXISTS meet_security_audit_ledger_f18 (
 
 CREATE INDEX IF NOT EXISTS idx_meet_security_audit_ledger_f18_tenant
     ON meet_security_audit_ledger_f18 (tenant_id, updated_at);
+
+-- Ordinary optimistic updates cannot relabel ciphertext to another room or
+-- change its key. Re-keying requires a separate authenticated migration.
+CREATE TRIGGER IF NOT EXISTS meet_r10_f18_room_binding
+BEFORE UPDATE ON meet_security_audit_ledger_f18
+WHEN NEW.tenant_id IS NOT OLD.tenant_id
+  OR json_extract(NEW.computed_json, '$.vault_scope') IS NOT json_extract(OLD.computed_json, '$.vault_scope')
+  OR json_extract(NEW.computed_json, '$.client_key_commitment_sha256') IS NOT json_extract(OLD.computed_json, '$.client_key_commitment_sha256')
+BEGIN
+    SELECT RAISE(ABORT, 'vault room and key binding changed');
+END;
