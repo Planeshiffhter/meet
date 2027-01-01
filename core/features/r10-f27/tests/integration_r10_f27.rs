@@ -501,3 +501,82 @@ async fn scim_disable_is_tenant_local_persistent_and_atomic_with_audit() {
         1
     );
 }
+
+#[tokio::test]
+async fn scim_patch_checks_connector_and_disables_live_access_over_http() {
+    use std::sync::Arc;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+    };
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let auth = Arc::new(
+        meet_auth_guard::MeetAuthGuard::new(
+            pool,
+            SigningSecret::new(uuid::Uuid::new_v4().to_string()).unwrap(),
+        )
+        .await
+        .unwrap(),
+    );
+    let connector = auth
+        .issue_api_key(
+            "t",
+            "connector",
+            &["operator"],
+            &["R10-F27:scim:deprovision"],
+            None,
+        )
+        .await
+        .unwrap();
+    let user = auth
+        .issue_api_key("t", "member", &["admin"], &["meet:write"], None)
+        .await
+        .unwrap();
+    let socket = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    let app = meet_r10_f27::scim::router(auth.clone());
+    let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let patch = |key: String, body: String| async move {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let request=format!("PATCH /scim/v2/Users/member HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAuthorization: Bearer {key}\r\nContent-Type: application/scim+json\r\nContent-Length: {}\r\n\r\n{body}",body.len());
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        assert!(!response.contains(&key));
+        response
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<u16>()
+            .unwrap()
+    };
+    let body=json!({"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"Replace","path":"active","value":false}]}).to_string();
+    assert_eq!(patch(user.raw_key.clone(), body.clone()).await, 403);
+    for malformed in [
+        body.replace("false", "true"),
+        body.replace("active", "roles"),
+        body.replace("Replace", "add"),
+        body.replace("PatchOp", "User"),
+        body.replace("false", "false,\"tenant\":\"other\""),
+    ] {
+        assert_eq!(patch(connector.raw_key.clone(), malformed).await, 400);
+    }
+    assert!(auth
+        .authenticate_headers(&auth_headers(&user.raw_key))
+        .await
+        .is_ok());
+    for _ in 0..2 {
+        assert_eq!(patch(connector.raw_key.clone(), body.clone()).await, 204);
+    }
+    assert!(auth
+        .authenticate_headers(&auth_headers(&user.raw_key))
+        .await
+        .is_err());
+    auth.revoke_api_key(&connector.id).await.unwrap();
+    assert_eq!(patch(connector.raw_key, body).await, 401);
+    server.abort();
+}

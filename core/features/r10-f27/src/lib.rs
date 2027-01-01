@@ -1,3 +1,4 @@
+pub mod scim;
 pub use meet_feature_common as resilience;
 pub mod feature;
 
