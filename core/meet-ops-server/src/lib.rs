@@ -233,14 +233,14 @@ impl Live {
         if self.app.check_access(&principal, false).is_err() {
             return Ok(None);
         }
+        let Ok((partition, _)) = self.app.storage_partition(&principal) else {
+            return Ok(None);
+        };
         // Even a lagged receiver catches up in order, including events committed by another process.
         let events = self
             .app
             .repo
-            .events_after(
-                &principal.tenant_id,
-                Some(self.cursor.as_deref().unwrap_or("")),
-            )
+            .events_after(&partition, Some(self.cursor.as_deref().unwrap_or("")))
             .await
             .map_err(|_| io::Error::other("event replay unavailable"))?;
         if let Some(last) = events.last() {

@@ -115,17 +115,36 @@ pub async fn run(modules: &[Registration]) -> Result<(), Box<dyn std::error::Err
                 Some(_) => return Err("unknown feature scope".into()),
                 None => (None, role.as_str()),
             };
+            let (role, room) = if code == Some("R10-F18") {
+                let (role, room) = role
+                    .split_once(':')
+                    .ok_or("use R10-F18:reader:ROOM or R10-F18:editor:ROOM")?;
+                if room.is_empty()
+                    || room.len() > 128
+                    || !room
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
+                {
+                    return Err("invalid vault room".into());
+                }
+                (role, Some(room))
+            } else {
+                (role, None)
+            };
             let perms: &[&str] = match role {
                 "reader" => &["meet:read"],
                 "editor" => &["meet:read", "meet:write"],
                 _ => return Err("use reader or editor".into()),
             };
-            let scoped;
+            let mut scoped;
             let grants: Vec<&str> = if let Some(code) = code {
                 scoped = perms
                     .iter()
                     .map(|permission| format!("{code}:{permission}"))
                     .collect::<Vec<_>>();
+                if let Some(room) = room {
+                    scoped.push(format!("R10-F18:room:{room}"));
+                }
                 scoped.iter().map(String::as_str).collect()
             } else {
                 perms.to_vec()

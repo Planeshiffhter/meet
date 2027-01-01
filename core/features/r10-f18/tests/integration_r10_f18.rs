@@ -32,7 +32,11 @@ async fn isolated_meet_r10_f18_full_crud_alias_security_and_rate_limit() {
             "tenant-alpha",
             "actor-admin",
             &["admin"],
-            &["R10-F18:meet:read", "R10-F18:meet:write"],
+            &[
+                "R10-F18:room:board-meeting-q4",
+                "R10-F18:meet:read",
+                "R10-F18:meet:write",
+            ],
             None,
         )
         .await
@@ -43,7 +47,7 @@ async fn isolated_meet_r10_f18_full_crud_alias_security_and_rate_limit() {
             "tenant-alpha",
             "actor-viewer",
             &["viewer"],
-            &["R10-F18:meet:read"],
+            &["R10-F18:room:board-meeting-q4", "R10-F18:meet:read"],
             None,
         )
         .await
@@ -54,12 +58,22 @@ async fn isolated_meet_r10_f18_full_crud_alias_security_and_rate_limit() {
             "tenant-beta",
             "actor-beta",
             &["admin"],
-            &["R10-F18:meet:read", "R10-F18:meet:write"],
+            &[
+                "R10-F18:room:board-meeting-q4",
+                "R10-F18:meet:read",
+                "R10-F18:meet:write",
+            ],
             None,
         )
         .await
         .expect("beta key");
 
+    let device = app
+        .auth
+        .authenticate_headers(&auth_headers(&admin_key.raw_key))
+        .await
+        .unwrap();
+    let (partition, _) = app.storage_partition(&device).unwrap();
     let general = app
         .auth
         .issue_api_key(
@@ -140,10 +154,7 @@ async fn isolated_meet_r10_f18_full_crud_alias_security_and_rate_limit() {
         .await;
     assert_eq!(denied.status, StatusCode::BAD_REQUEST);
     assert!(!denied.body.contains(canary));
-    assert_eq!(
-        app.repo.count_ledger_entries("tenant-alpha").await.unwrap(),
-        0
-    );
+    assert_eq!(app.repo.count_ledger_entries(&partition).await.unwrap(), 0);
     let create_body = serde_json::to_vec(&create_payload).expect("serialize create");
     let mut headers = auth_headers(&admin_key.raw_key);
     headers.insert(
@@ -163,16 +174,8 @@ async fn isolated_meet_r10_f18_full_crud_alias_security_and_rate_limit() {
         )
         .await;
     assert_eq!(aborted.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(app
-        .repo
-        .list_records("tenant-alpha")
-        .await
-        .unwrap()
-        .is_empty());
-    assert_eq!(
-        app.repo.count_ledger_entries("tenant-alpha").await.unwrap(),
-        0
-    );
+    assert!(app.repo.list_records(&partition).await.unwrap().is_empty());
+    assert_eq!(app.repo.count_ledger_entries(&partition).await.unwrap(), 0);
     sqlx::query("DROP TRIGGER abort_event")
         .execute(&pool)
         .await
@@ -194,10 +197,7 @@ async fn isolated_meet_r10_f18_full_crud_alias_security_and_rate_limit() {
     );
     assert_eq!(concurrent.status, StatusCode::CREATED);
     assert_eq!(concurrent.body, created.body);
-    assert_eq!(
-        app.repo.count_ledger_entries("tenant-alpha").await.unwrap(),
-        1
-    );
+    assert_eq!(app.repo.count_ledger_entries(&partition).await.unwrap(), 1);
     let created = app
         .handle_request(
             Method::POST,
@@ -242,6 +242,83 @@ async fn isolated_meet_r10_f18_full_crud_alias_security_and_rate_limit() {
     assert!(!cached.contains(canary));
     let id = created_json["record"]["id"].as_str().expect("record id");
 
+    for grants in [
+        vec!["R10-F18:meet:read"],
+        vec![
+            "R10-F18:meet:read",
+            "R10-F18:room:other",
+            "R10-F18:room:board-meeting-q4",
+        ],
+    ] {
+        let key = app
+            .auth
+            .issue_api_key("tenant-alpha", "unscoped", &["owner"], &grants, None)
+            .await
+            .unwrap();
+        let denied = app
+            .handle_request(
+                Method::GET,
+                FEATURE_SPEC.alias_route,
+                &auth_headers(&key.raw_key),
+                b"",
+            )
+            .await;
+        assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    }
+    let other_device = app
+        .auth
+        .issue_api_key(
+            "tenant-alpha",
+            "actor-admin",
+            &["admin"],
+            &[
+                "R10-F18:meet:read",
+                "R10-F18:meet:write",
+                "R10-F18:room:other",
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+    let other = auth_headers(&other_device.raw_key);
+    let route = format!("{}/{id}", FEATURE_SPEC.alias_route);
+    for method in [Method::GET, Method::DELETE] {
+        assert_eq!(
+            app.handle_request(method, &route, &other, b"").await.status,
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(
+        app.handle_request(Method::POST, FEATURE_SPEC.alias_route, &other, &create_body)
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    let replay = app
+        .handle_request(
+            Method::GET,
+            &format!("{}/stream", FEATURE_SPEC.alias_route),
+            &other,
+            b"",
+        )
+        .await;
+    assert_eq!(replay.status, StatusCode::OK);
+    assert!(replay.body.is_empty());
+    let listing = app
+        .handle_request(Method::GET, FEATURE_SPEC.alias_route, &other, b"")
+        .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&listing.body).unwrap()["items"],
+        json!([])
+    );
+    app.auth.revoke_api_key(&other_device.id).await.unwrap();
+    assert_eq!(
+        app.handle_request(Method::GET, FEATURE_SPEC.alias_route, &other, b"")
+            .await
+            .status,
+        StatusCode::UNAUTHORIZED
+    );
+
     let list_resp = app
         .handle_request(Method::GET, FEATURE_SPEC.alias_route, &headers, b"")
         .await;
@@ -273,16 +350,9 @@ async fn isolated_meet_r10_f18_full_crud_alias_security_and_rate_limit() {
             )
             .await;
         assert_ne!(rejected.status, StatusCode::OK);
+        assert_eq!(app.repo.count_ledger_entries(&partition).await.unwrap(), 1);
         assert_eq!(
-            app.repo.count_ledger_entries("tenant-alpha").await.unwrap(),
-            1
-        );
-        assert_eq!(
-            app.repo
-                .get_record("tenant-alpha", id)
-                .await
-                .unwrap()
-                .computed,
+            app.repo.get_record(&partition, id).await.unwrap().computed,
             create_payload
         );
     }
@@ -359,7 +429,7 @@ async fn isolated_meet_r10_f18_full_crud_alias_security_and_rate_limit() {
 
     let ledger_cnt = app
         .repo
-        .count_ledger_entries("tenant-alpha")
+        .count_ledger_entries(&partition)
         .await
         .expect("ledger count");
     assert_eq!(ledger_cnt, 3);
@@ -372,10 +442,7 @@ async fn isolated_meet_r10_f18_full_crud_alias_security_and_rate_limit() {
         )
         .await;
     assert_eq!(stale.status, StatusCode::CONFLICT);
-    assert_eq!(
-        app.repo.count_ledger_entries("tenant-alpha").await.unwrap(),
-        3
-    );
+    assert_eq!(app.repo.count_ledger_entries(&partition).await.unwrap(), 3);
     app.auth.revoke_api_key(&admin_key.id).await.unwrap();
     let revoked = app.handle_request(Method::GET, &stream, &resume, b"").await;
     assert_eq!(revoked.status, StatusCode::UNAUTHORIZED);
@@ -394,7 +461,13 @@ async fn admission_is_shared_by_alias_and_primary_but_isolated_by_tenant() {
     for tenant in ["tenant-alpha", "tenant-beta"] {
         let key = app
             .auth
-            .issue_api_key(tenant, "reader", &["viewer"], &[grant.as_str()], None)
+            .issue_api_key(
+                tenant,
+                "reader",
+                &["viewer"],
+                &[grant.as_str(), "R10-F18:room:test"],
+                None,
+            )
             .await
             .unwrap();
         let headers = auth_headers(&key.raw_key);

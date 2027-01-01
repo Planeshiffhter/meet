@@ -957,6 +957,39 @@ impl SingleFeatureApp {
         self
     }
 
+    /// Derive the storage partition exclusively from the authenticated credential.
+    /// F18 uses one revocable device key per room. A signed session cannot stand
+    /// in for a device key because it cannot be revoked individually.
+    pub fn storage_partition(
+        &self,
+        principal: &meet_auth_guard::VerifiedPrincipal,
+    ) -> Result<(String, Option<String>), AuthError> {
+        if self.repo.spec().code != "R10-F18" {
+            return Ok((principal.tenant_id.clone(), None));
+        }
+        let deny = || AuthError::Forbidden("one vault device room grant required".into());
+        let mut rooms = principal
+            .permissions
+            .iter()
+            .filter_map(|g| g.strip_prefix("R10-F18:room:"));
+        let room = rooms.next().ok_or_else(deny)?;
+        if principal.auth_method != meet_auth_guard::AuthMethod::ApiKey
+            || rooms.next().is_some()
+            || room.is_empty()
+            || room.len() > 128
+            || !room
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
+        {
+            return Err(deny());
+        }
+        let binding = serde_json::to_vec(&(&principal.tenant_id, room)).map_err(|_| deny())?;
+        Ok((
+            format!("vault:{}", sha256_hex(&binding)),
+            Some(room.to_owned()),
+        ))
+    }
+
     pub fn check_access(
         &self,
         principal: &meet_auth_guard::VerifiedPrincipal,
@@ -1052,6 +1085,13 @@ impl SingleFeatureApp {
             );
         }
 
+        let Ok((partition, room)) = self.storage_partition(&principal) else {
+            return ApiResponse::json(
+                StatusCode::FORBIDDEN,
+                json!({"error":"room_grant_required"}),
+            );
+        };
+
         let permit = match self.shared.acquire(&principal.tenant_id).await {
             Ok(v) => v,
             Err(_) => return unavailable(),
@@ -1089,7 +1129,7 @@ impl SingleFeatureApp {
                     )
                 }
             };
-            return match self.repo.events_after(&principal.tenant_id, cursor).await {
+            return match self.repo.events_after(&partition, cursor).await {
                 Err(RepoError::InvalidCursor) => {
                     ApiResponse::json(StatusCode::CONFLICT, json!({"error":"unknown_cursor"}))
                 }
@@ -1107,7 +1147,7 @@ impl SingleFeatureApp {
         };
 
         match (method, record_id) {
-            (Method::GET, None) => match self.repo.list_records(&principal.tenant_id).await {
+            (Method::GET, None) => match self.repo.list_records(&partition).await {
                 Ok(records) => ApiResponse::json(
                     StatusCode::OK,
                     json!({
@@ -1119,7 +1159,7 @@ impl SingleFeatureApp {
                 ),
                 Err(_) => unavailable(),
             },
-            (Method::GET, Some(id)) => match self.repo.get_record(&principal.tenant_id, id).await {
+            (Method::GET, Some(id)) => match self.repo.get_record(&partition, id).await {
                 Ok(record) => ApiResponse::json(StatusCode::OK, json!(record)),
                 Err(RepoError::NotFound) => ApiResponse::json(
                     StatusCode::NOT_FOUND,
@@ -1158,6 +1198,14 @@ impl SingleFeatureApp {
                     }
                 };
 
+                if room.as_deref().is_some_and(|id| {
+                    payload.get("vault_scope").and_then(Value::as_str) != Some(id)
+                }) {
+                    return ApiResponse::json(
+                        StatusCode::FORBIDDEN,
+                        json!({"error":"room_mismatch"}),
+                    );
+                }
                 let (computed, checksum) = match (self.evaluator)(
                     &payload,
                     &principal.tenant_id,
@@ -1174,7 +1222,7 @@ impl SingleFeatureApp {
                 };
 
                 let write = Write {
-                    tenant_id: &principal.tenant_id,
+                    tenant_id: &partition,
                     actor_id: &principal.actor_id,
                     payload: if self.retain_input {
                         &payload
@@ -1226,6 +1274,14 @@ impl SingleFeatureApp {
                     }
                 };
 
+                if room.as_deref().is_some_and(|id| {
+                    patch.payload.get("vault_scope").and_then(Value::as_str) != Some(id)
+                }) {
+                    return ApiResponse::json(
+                        StatusCode::FORBIDDEN,
+                        json!({"error":"room_mismatch"}),
+                    );
+                }
                 let (computed, checksum) = match (self.evaluator)(
                     &patch.payload,
                     &principal.tenant_id,
@@ -1244,7 +1300,7 @@ impl SingleFeatureApp {
                 match self
                     .repo
                     .update_record_optimistic(
-                        &principal.tenant_id,
+                        &partition,
                         &principal.actor_id,
                         id,
                         patch.expected_version,
@@ -1281,7 +1337,7 @@ impl SingleFeatureApp {
             (Method::DELETE, Some(id)) => {
                 match self
                     .repo
-                    .delete_record(&principal.tenant_id, &principal.actor_id, id)
+                    .delete_record(&partition, &principal.actor_id, id)
                     .await
                 {
                     Ok(envelope) => ApiResponse::json(

@@ -120,13 +120,21 @@ pub async fn exercise(registration: Registration, payload: Value) {
             .unwrap();
         let read = format!("{}:meet:read", spec.code);
         let write = format!("{}:meet:write", spec.code);
-        let grants = &[read.as_str(), write.as_str()];
+        let mut viewer_grants = vec![read.as_str()];
+        let room;
+        if spec.code == "R10-F18" {
+            room = format!("R10-F18:room:{}", payload["vault_scope"].as_str().unwrap());
+            viewer_grants.push(room.as_str());
+        }
+        let mut editor = viewer_grants.clone();
+        editor.push(write.as_str());
+        let grants = editor.as_slice();
         let owner = auth
             .issue_api_key("tenant-alpha", "writer", &["editor"], grants, None)
             .await
             .unwrap();
         let viewer = auth
-            .issue_api_key("tenant-alpha", "viewer", &["reader"], &[&read], None)
+            .issue_api_key("tenant-alpha", "viewer", &["reader"], &viewer_grants, None)
             .await
             .unwrap();
         let foreign = auth
