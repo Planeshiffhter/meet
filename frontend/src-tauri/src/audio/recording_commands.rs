@@ -1307,6 +1307,28 @@ async fn stop_recording_for_session<R: Runtime>(
     Ok(StopOutcome::Stopped)
 }
 
+/// Bound CPU work to one local benchmark and give a recording priority.
+#[tauri::command]
+pub(crate) async fn measure_echo_cancellation(
+) -> Result<super::echo_cancellation::EchoMeasurement, String> {
+    static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let permit = SLOT
+        .try_acquire()
+        .map_err(|_| "An echo test is already running.".to_owned())?;
+    let busy =
+        || IS_RECORDING.load(Ordering::SeqCst) || IS_RECORDING_STOPPING.load(Ordering::SeqCst);
+    if busy() {
+        return Err("Finish the recording before measuring echo cancellation.".to_owned());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        super::echo_cancellation::measure_reference(busy)
+            .map_err(|_| "Echo test interrupted or audio processor unavailable.".to_owned())
+    })
+    .await
+    .map_err(|_| "The echo test could not finish.".to_owned())?
+}
+
 /// Check if recording is active
 pub async fn is_recording() -> bool {
     IS_RECORDING.load(Ordering::SeqCst)

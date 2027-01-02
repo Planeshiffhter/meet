@@ -33,6 +33,10 @@ impl RenderClock {
         }
     }
 
+    pub(super) fn correction_ppm(&self) -> i32 {
+        (self.rate * 1_000_000.0).round() as i32
+    }
+
     pub(super) fn align(&mut self, mic: &[f32], render: &[f32], out: &mut [f32; FRAME]) {
         for (history, frame) in [(&mut self.capture, mic), (&mut self.system, render)] {
             history.copy_within(FRAME.., 0);

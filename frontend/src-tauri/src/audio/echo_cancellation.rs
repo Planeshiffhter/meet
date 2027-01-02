@@ -73,22 +73,95 @@ impl RecordingEchoCanceller {
     }
 }
 
+fn shaped_noise(seed: u32, count: usize) -> Vec<f32> {
+    let mut state = seed;
+    let mut filtered = 0.0;
+    (0..count)
+        .map(|index| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let white = (state >> 8) as f32 / 8_388_608.0 - 1.0;
+            filtered = 0.7 * filtered + 0.3 * white;
+            let envelope = 0.4 + 0.2 * (index as f32 / 3_901.0).sin();
+            filtered * envelope
+        })
+        .collect()
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct EchoMeasurement {
+    sample_rate_hz: u32,
+    erle_db: f64,
+    frame_latency_ms: f64,
+    clock_drift_ppm: i32,
+    double_talk_guard_enabled: bool,
+}
+
+/// Exercise a new copy of the recording DSP on reproducible reference PCM.
+/// No device input, output, recording buffers or transcript are accessed.
+pub(crate) fn measure_reference(cancelled: impl Fn() -> bool) -> anyhow::Result<EchoMeasurement> {
+    let rate = SAMPLE_RATE as usize;
+    let render = shaped_noise(7, 9 * rate + 7);
+    let mut capture = vec![0.0; render.len()];
+    for (delay, gain) in [(2_213, 0.55), (2_647, 0.23), (3_318, -0.09)] {
+        for (mic, far) in capture[delay..].iter_mut().zip(&render) {
+            *mic += far * gain;
+        }
+    }
+    let power = |samples: &[f32]| samples.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>();
+    let signal = 6 * rate..9 * rate;
+    let before = power(&capture[signal.clone()]);
+    let tail = capture[9 * rate..].to_vec();
+    let mut processor = RecordingEchoCanceller::new()?;
+    let mut timings = Vec::with_capacity(900);
+    for (mic, system) in capture
+        .chunks_mut(FRAME_SAMPLES)
+        .zip(render.chunks(FRAME_SAMPLES))
+    {
+        anyhow::ensure!(!cancelled(), "Recording is active");
+        let start = std::time::Instant::now();
+        processor.process_window(mic, system)?;
+        if mic.len() == FRAME_SAMPLES {
+            timings.push(start.elapsed());
+        }
+    }
+    anyhow::ensure!(capture[9 * rate..] == tail, "Final samples changed");
+    let after = power(&capture[signal]);
+    let erle_db = 10.0 * (before / after).log10();
+    timings.sort_unstable();
+    let frame_latency_ms = timings[timings.len() * 95 / 100].as_secs_f64() * 1000.0;
+    anyhow::ensure!(
+        erle_db.is_finite() && erle_db >= 0.0 && frame_latency_ms > 0.0,
+        "Invalid measurement"
+    );
+    Ok(EchoMeasurement {
+        sample_rate_hz: SAMPLE_RATE,
+        erle_db,
+        frame_latency_ms,
+        clock_drift_ppm: processor.clock.correction_ppm(),
+        double_talk_guard_enabled: processor.neural.is_some(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn shaped_noise(seed: u32, count: usize) -> Vec<f32> {
-        let mut state = seed;
-        let mut filtered = 0.0;
-        (0..count)
-            .map(|index| {
-                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                let white = (state >> 8) as f32 / 8_388_608.0 - 1.0;
-                filtered = 0.7 * filtered + 0.3 * white;
-                let envelope = 0.4 + 0.2 * (index as f32 / 3_901.0).sin();
-                filtered * envelope
-            })
-            .collect()
+    #[test]
+    fn reference_profile_uses_real_frames_and_honors_recording_preemption() {
+        let measured = measure_reference(|| false).unwrap();
+        eprintln!(
+            "Reference ERLE {:.2} dB, p95 {:.3} ms, correction {} ppm",
+            measured.erle_db, measured.frame_latency_ms, measured.clock_drift_ppm
+        );
+        assert_eq!(measured.sample_rate_hz, 48_000);
+        assert!(measured.double_talk_guard_enabled);
+        assert!(measured.erle_db >= 28.0);
+        assert!(measured.clock_drift_ppm.unsigned_abs() <= 500);
+        assert!(measured.frame_latency_ms > 0.0);
+        if !cfg!(debug_assertions) {
+            assert!(measured.frame_latency_ms < 10.0);
+        }
+        assert!(measure_reference(|| true).is_err());
     }
 
     #[test]
