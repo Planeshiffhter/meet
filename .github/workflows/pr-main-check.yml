@@ -144,7 +144,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c # 1.99.1
         with:
           toolchain: '1.99.1'
-          components: clippy
+          components: clippy, rustfmt
       - name: Install native Linux build dependencies
         run: |
           sudo apt-get update
@@ -167,6 +167,21 @@ jobs:
         with:
           key: clang-21
           workspaces: '. -> target'
+      - name: Verify isolated Operations features and mounted HTTP regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/operations"
+          for manifest in core/features/*/Cargo.toml; do
+            cargo fmt --manifest-path "$manifest" -- --check
+            cargo clippy --locked --manifest-path "$manifest" --all-targets -- -D warnings
+            cargo test --locked --manifest-path "$manifest" --all-targets | tee "$RUNNER_TEMP/feature-tests.log"
+            grep -Fq 'mounted_service_isolates_workspaces_and_preserves_replay_across_restart ... ok' "$RUNNER_TEMP/feature-tests.log"
+            if grep -Eq '[1-9][0-9]* ignored' "$RUNNER_TEMP/feature-tests.log"; then
+              echo "An Operations test was ignored in $manifest" >&2
+              exit 1
+            fi
+          done
       - name: Build and stage CPU sidecar
         run: |
           cargo build --locked -p llama-helper
