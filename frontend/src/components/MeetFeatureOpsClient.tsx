@@ -7,6 +7,7 @@ export interface MeetFeatureOpsProps {
   title: string;
   endpoint: string;
   aliasEndpoint: string;
+  preparedOnly?: boolean;
   defaultCreatePayload: Record<string, unknown>;
   defaultPatchPayload: Record<string, unknown>;
 }
@@ -115,6 +116,7 @@ export function MeetFeatureOpsClient(props: MeetFeatureOpsProps) {
 
 function Workspace({
   endpoint,
+  preparedOnly,
   defaultCreatePayload,
   defaultPatchPayload,
   mode,
@@ -258,6 +260,7 @@ function Workspace({
           New record (JSON)
           <textarea
             className="border p-2 rounded font-mono text-sm"
+            readOnly={preparedOnly}
             rows={8}
             value={createJson}
             onChange={(e) => setCreate(e.target.value)}
@@ -267,6 +270,7 @@ function Workspace({
           Replacement payload (JSON)
           <textarea
             className="border p-2 rounded font-mono text-sm"
+            readOnly={preparedOnly}
             rows={8}
             value={patchJson}
             onChange={(e) => setPatch(e.target.value)}

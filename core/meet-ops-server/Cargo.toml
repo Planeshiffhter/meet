@@ -12,7 +12,7 @@ meet-auth-guard = { path = "../meet-auth-guard" }
 meet-feature-common = { path = "../meet-feature-common" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "sqlite", "chrono"] }
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.6", features = ["cors", "limit", "timeout"] }
 uuid = { version = "1", features = ["v4"] }
