@@ -106,7 +106,9 @@
             "icons/app_icon.ico"
         ],
         "resources": [
-            "templates/*.json"
+            "templates/*.json",
+            "third-party/dtln-aec-128/LICENSE-DTLN-aec",
+            "third-party/dtln-aec-128/NOTICE"
         ],
         "externalBin": [
             "binaries/llama-helper",

@@ -19,6 +19,7 @@ The [archived Whisper.cpp tree](backend/whisper.cpp) declares version 1.7.4 and 
 | Option | Execution and data flow |
 | --- | --- |
 | Whisper.cpp / Whisper | Local inference through `whisper-rs`. GGML model weights can be fetched from the Whisper.cpp model repository on Hugging Face. |
+| DTLN-aec | Bundled MIT-licensed [128-unit ONNX conversion](https://github.com/quyao/voiceinsight-models/releases/tag/aec-dtln-128-v1.0.0) of [Westhausen's weights](https://github.com/breizhn/DTLN-aec/tree/9d24e128b4f409db18227b8babb343016625921f). Both stages are SHA-256 verified before use. The [manifest](frontend/src-tauri/third-party/dtln-aec-128/manifest.json) records the upstream hashes and conversion recipe. License and notice ship with the app. Inference is local and opt-in. |
 | Parakeet | Local ONNX Runtime inference. Meet downloads the selected NVIDIA Parakeet v2 or v3 ONNX conversion from the configured Hugging Face model source. |
 | Built-in GGUF summaries | Local inference through the `llama-helper` sidecar. The model catalog supports Qwen and Gemma GGUF releases. Model distribution terms vary with the model. |
 | Ollama | Summary requests go to the selected Ollama server, which defaults to localhost. The configured server and model determine where processing and model downloads occur. |

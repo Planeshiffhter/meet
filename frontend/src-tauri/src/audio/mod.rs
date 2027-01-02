@@ -1,6 +1,9 @@
 // src/audio/mod.rs
 pub mod audio_processing;
 pub mod decoder;
+mod echo_cancellation;
+mod echo_drift;
+mod echo_neural;
 pub mod encode;
 pub mod ffmpeg;
 pub mod vad;
