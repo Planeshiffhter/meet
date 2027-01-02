@@ -1,5 +1,11 @@
 import { expect, test } from 'bun:test';
-import { openEnvelope, seal } from '../src/app/meet-ops/r10-f18/envelope';
+import {
+  migrateEnvelope,
+  openEnvelope,
+  protectRoomKey,
+  recoverRoomKey,
+  seal,
+} from '../src/app/meet-ops/r10-f18/envelope';
 
 test('only the correct key, workspace and room open the sealed payload', async () => {
   const key = '9c'.repeat(32);
@@ -36,4 +42,33 @@ test('a maximum-size encrypted update fits the service request limit', async () 
   const body = JSON.stringify({ expected_version: Number.MAX_SAFE_INTEGER, payload });
   expect(new TextEncoder().encode(body).byteLength).toBeLessThanOrEqual(65536);
   await expect(seal('red', scope, key, text + 'x')).rejects.toThrow();
+});
+
+test('offline recovery requires the independent code, original room and intact packet', async () => {
+  const raw = '2b'.repeat(32);
+  const first = await protectRoomKey('tenant', 'red', raw);
+  const second = await protectRoomKey('tenant', 'red', raw);
+  expect(first.code).not.toEqual(second.code);
+  expect(first.packet).not.toContain(raw);
+  expect(first.packet).not.toContain(first.code);
+  expect(await recoverRoomKey('tenant', 'red', first.code, first.packet)).toBe(raw);
+  const altered = (first.packet[0] === '0' ? '1' : '0') + first.packet.slice(1);
+  await expect(recoverRoomKey('other', 'red', first.code, first.packet)).rejects.toThrow();
+  await expect(recoverRoomKey('tenant', 'blue', first.code, first.packet)).rejects.toThrow();
+  await expect(recoverRoomKey('tenant', 'red', second.code, first.packet)).rejects.toThrow();
+  await expect(recoverRoomKey('tenant', 'red', first.code, altered)).rejects.toThrow();
+});
+
+test('a recovered key moves ciphertext to a replacement room without giving the old key access', async () => {
+  const raw = '18'.repeat(32);
+  const fresh = 'a7'.repeat(32);
+  const { packet, code } = await protectRoomKey('tenant', 'old', raw);
+  const old = await seal('tenant', 'old', raw, 'sensitive');
+  const restored = await recoverRoomKey('tenant', 'old', code, packet);
+  const next = await migrateEnvelope('tenant', old, restored, 'new', fresh);
+  expect(JSON.stringify(next)).not.toContain('sensitive');
+  expect(await openEnvelope('tenant', fresh, next)).toBe('sensitive');
+  await expect(openEnvelope('tenant', restored, next)).rejects.toThrow();
+  await expect(migrateEnvelope('tenant', old, restored, 'old', fresh)).rejects.toThrow();
+  await expect(migrateEnvelope('tenant', old, restored, 'new', restored)).rejects.toThrow();
 });

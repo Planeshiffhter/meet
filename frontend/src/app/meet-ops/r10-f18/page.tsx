@@ -2,12 +2,14 @@
 
 import { useState } from 'react';
 import { MeetFeatureOpsClient } from '@/components/MeetFeatureOpsClient';
-import { type Envelope, openEnvelope, seal } from './envelope';
+import { type Envelope, migrateEnvelope, openEnvelope, seal } from './envelope';
+import { Recovery } from './Recovery';
 
 export default function F18OpsPage() {
   const [envelope, setEnvelope] = useState<Envelope | null>(null);
   const [error, setError] = useState('');
   const [opened, setOpened] = useState('');
+  const [mode, setMode] = useState('seal');
   const [busy, setBusy] = useState(false);
   return (
     <section className="p-6 space-y-4">
@@ -16,6 +18,7 @@ export default function F18OpsPage() {
         Use your existing room key. This device encrypts the text before sending it. Keep your key safe. The
         service cannot recover it.
       </p>
+      <Recovery />
       <form
         className="grid gap-3"
         autoComplete="off"
@@ -31,8 +34,18 @@ export default function F18OpsPage() {
           setOpened('');
           setEnvelope(null);
           try {
-            if (inputs.get('mode') === 'open') {
+            if (mode === 'open') {
               setOpened(await openEnvelope(tenant, raw, JSON.parse(text)));
+            } else if (mode === 'migrate') {
+              setEnvelope(
+                await migrateEnvelope(
+                  tenant,
+                  JSON.parse(text),
+                  raw,
+                  String(inputs.get('scope')),
+                  String(inputs.get('newKey')),
+                ),
+              );
             } else {
               setEnvelope(await seal(tenant, String(inputs.get('scope')), raw, text));
             }
@@ -49,19 +62,44 @@ export default function F18OpsPage() {
         <fieldset disabled={busy} className="grid gap-2">
           <label>
             Action{' '}
-            <select name="mode">
+            <select
+              name="mode"
+              value={mode}
+              onChange={(e) => {
+                setMode(e.target.value);
+                setOpened('');
+                setEnvelope(null);
+                setError('');
+              }}
+            >
               <option value="seal">Encrypt text</option>
               <option value="open">Open a saved envelope locally</option>
+              <option value="migrate">Re-encrypt a saved envelope for a new room</option>
             </select>
           </label>
           <label>
             Workspace ID <input name="tenant" required />
           </label>
+          {mode !== 'open' && (
+            <label>
+              {mode === 'migrate' ? 'Destination room' : 'Room ID'}{' '}
+              <input name="scope" required maxLength={128} />
+            </label>
+          )}
+          {mode === 'migrate' && (
+            <>
+              <p>
+                Revoke the lost device key first. Create a new room and submit the re-encrypted copy with its
+                new credential. The old copy remains in the original room.
+              </p>
+              <label>
+                New room key{' '}
+                <input name="newKey" required type="password" autoComplete="off" pattern="[a-fA-F0-9]{64}" />
+              </label>
+            </>
+          )}
           <label>
-            Room ID for encryption <input name="scope" maxLength={128} />
-          </label>
-          <label>
-            Room key in hex{' '}
+            {mode === 'migrate' ? 'Original room key' : 'Room key in hex'}{' '}
             <input name="roomKey" required type="password" autoComplete="off" pattern="[a-fA-F0-9]{64}" />
           </label>
           <label>
