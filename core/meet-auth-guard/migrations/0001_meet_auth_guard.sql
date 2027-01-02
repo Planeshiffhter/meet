@@ -40,3 +40,20 @@ CREATE TABLE IF NOT EXISTS meet_auth_disabled_actors (
     disabled_at TEXT NOT NULL,
     PRIMARY KEY (tenant_id, actor_id)
 );
+
+CREATE TABLE IF NOT EXISTS meet_auth_scim_groups (
+    tenant_id TEXT NOT NULL,
+    group_id TEXT NOT NULL,
+    feature TEXT NOT NULL,
+    access_role TEXT NOT NULL CHECK(access_role IN ('reader', 'editor')),
+    version INTEGER NOT NULL CHECK(version>0),
+    PRIMARY KEY(tenant_id,group_id)
+);
+
+CREATE TABLE IF NOT EXISTS meet_auth_scim_members (
+    tenant_id TEXT NOT NULL,
+    group_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    PRIMARY KEY(tenant_id,group_id,actor_id),
+    FOREIGN KEY(tenant_id,group_id) REFERENCES meet_auth_scim_groups(tenant_id,group_id)
+);

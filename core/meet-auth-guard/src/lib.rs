@@ -1,3 +1,4 @@
+pub mod directory;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{DateTime, Duration, Utc};
@@ -519,6 +520,13 @@ impl MeetAuthGuard {
             .map_err(|_| AuthError::Unauthorized("corrupted roles payload".into()))?;
         let permissions: Vec<String> = serde_json::from_str(&perms_json)
             .map_err(|_| AuthError::Unauthorized("corrupted permissions payload".into()))?;
+
+        let permissions = if roles == ["directory-member"] {
+            self.directory_access(&tenant_id, &actor_id, &permissions)
+                .await?
+        } else {
+            permissions
+        };
 
         if roles.is_empty() {
             return Err(AuthError::Forbidden(

@@ -31,6 +31,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("SCIM credential ID {}", key.id);
             println!("{}", key.raw_key);
         }
+        [action,tenant,actor,group,feature,role] if action=="issue-group" => {
+            let grant=meet_auth_guard::directory::connector_permission(group,feature,role)?;
+            let key=auth.issue_api_key(tenant,actor,&["operator"],&[&grant],
+                Some(chrono::Utc::now()+chrono::Duration::days(30))).await?;
+            eprintln!("Group connector ID {}",key.id);
+            println!("{}",key.raw_key);
+        }
+        [action,tenant,actor,group] if action=="issue-member" => {
+            let grant=format!("R10-F27:member:{group}");
+            let key=auth.issue_api_key(tenant,actor,&["directory-member"],&[&grant],
+                Some(chrono::Utc::now()+chrono::Duration::days(30))).await?;
+            eprintln!("Directory credential ID {}",key.id);
+            println!("{}",key.raw_key);
+        }
         [action, id] if action == "revoke" => auth.revoke_api_key(id).await?,
         [] => {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:3101").await?;
@@ -40,7 +54,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })
                 .await?;
         }
-        _ => return Err("usage: meet-r10-f27 [issue TENANT ACTOR | revoke ID]".into()),
+        _ => return Err("usage: meet-r10-f27 [issue TENANT ACTOR | issue-group TENANT ACTOR GROUP FEATURE reader|editor | issue-member TENANT ACTOR GROUP | revoke ID]".into()),
     }
     Ok(())
 }

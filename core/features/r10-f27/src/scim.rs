@@ -1,4 +1,4 @@
-//! Narrow SCIM 2.0 deactivation endpoint. Never accept an arbitrary identity
+//! Scoped SCIM 2.0 deactivation and group membership endpoints. Never accept an arbitrary identity
 //! assertion, workspace ID, group assignment or reactivation from the body.
 use axum::{
     body::Bytes,
@@ -39,30 +39,8 @@ async fn deactivate(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(token) = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-    else {
-        return failure(StatusCode::UNAUTHORIZED);
-    };
-    if !token.starts_with("Bearer mk_live_")
-        || headers.contains_key("x-api-key")
-        || headers.get_all(header::AUTHORIZATION).iter().count() != 1
-    {
-        return failure(StatusCode::UNAUTHORIZED);
-    }
-    let content_type = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(';').next())
-        .unwrap_or("")
-        .trim();
-    if headers.get_all(header::CONTENT_TYPE).iter().count() != 1
-        || !["application/scim+json", "application/json"]
-            .iter()
-            .any(|t| t.eq_ignore_ascii_case(content_type))
-    {
-        return failure(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    if let Err(status) = check_headers(&headers) {
+        return failure(status);
     }
     let Ok(Patch {
         schemas: [schema],
@@ -92,9 +70,109 @@ async fn deactivate(
     }
 }
 
+fn check_headers(headers: &HeaderMap) -> Result<(), StatusCode> {
+    let Some(token) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return Err(StatusCode::UNAUTHORIZED);
+    };
+    if !token.starts_with("Bearer mk_live_")
+        || headers.contains_key("x-api-key")
+        || headers.get_all(header::AUTHORIZATION).iter().count() != 1
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(';').next())
+        .unwrap_or("")
+        .trim();
+    if headers.get_all(header::CONTENT_TYPE).iter().count() != 1
+        || !["application/scim+json", "application/json"]
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(content_type))
+    {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MembersPatch {
+    schemas: [String; 1],
+    #[serde(rename = "Operations")]
+    operations: [Members; 1],
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Members {
+    op: String,
+    path: String,
+    value: Vec<Member>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Member {
+    value: String,
+}
+
+async fn sync_members(
+    State(auth): State<Arc<MeetAuthGuard>>,
+    Path(group): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(status) = check_headers(&headers) {
+        return failure(status);
+    }
+    let Some(version) = headers
+        .get(header::IF_MATCH)
+        .and_then(|x| x.to_str().ok())
+        .and_then(|v| v.strip_prefix('"'))
+        .and_then(|v| v.strip_suffix('"'))
+        .and_then(|s| s.parse::<i64>().ok())
+    else {
+        return failure(StatusCode::PRECONDITION_REQUIRED);
+    };
+    let Ok(MembersPatch {
+        schemas: [schema],
+        operations: [op],
+    }) = serde_json::from_slice(&body)
+    else {
+        return failure(StatusCode::BAD_REQUEST);
+    };
+    if schema != "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+        || !op.op.eq_ignore_ascii_case("replace")
+        || !op.path.eq_ignore_ascii_case("members")
+        || headers.get_all(header::IF_MATCH).iter().count() != 1
+    {
+        return failure(StatusCode::BAD_REQUEST);
+    }
+    let members: Vec<_> = op.value.into_iter().map(|m| m.value).collect();
+    match auth
+        .replace_scim_members(&headers, &group, version, &members)
+        .await
+    {
+        Ok(Some(next)) => (
+            StatusCode::NO_CONTENT,
+            [
+                (header::ETAG, format!(r#""{next}""#)),
+                (header::CACHE_CONTROL, "no-store".to_owned()),
+            ],
+        )
+            .into_response(),
+        Ok(None) => failure(StatusCode::PRECONDITION_FAILED),
+        Err(error) => failure(error.status_code()),
+    }
+}
+
 pub fn router(auth: Arc<MeetAuthGuard>) -> Router {
     Router::new()
         .route("/scim/v2/Users/{subject}", patch(deactivate))
+        .route("/scim/v2/Groups/{group}", patch(sync_members))
         .layer(DefaultBodyLimit::max(8192))
         .with_state(auth)
 }
