@@ -8,6 +8,7 @@ rust-version = "1.77"
 description = "Isolated production crate for R10-F32 (/api/v2/meet/sandboxed-plugin-marketplace-hook-runtime)"
 
 [dependencies]
+ring = "0.17.14"
 wasmi = "0.36.5"
 bytes = "1.11.1"
 chrono = { version = "0.4.44", features = ["serde"] }

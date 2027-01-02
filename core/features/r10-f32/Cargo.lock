@@ -889,6 +889,7 @@ dependencies = [
  "meet-auth-guard",
  "meet-feature-common",
  "meet-ops-server",
+ "ring",
  "serde",
  "serde_json",
  "sha2",
